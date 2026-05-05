@@ -1,0 +1,182 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "40cbf010-c0da-4783-b52c-83c198091712",
+      "name": "Chat Trigger",
+      "type": "@n8n/n8n-nodes-langchain.chatTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -432,
+        1248
+      ],
+      "webhookId": "d3-graphrag-chat"
+    },
+    {
+      "parameters": {
+        "options": {
+          "systemMessage": "## รูปแบบการตอบและการประมวลผลข้อมูล\n1. **ตอบเป็นภาษาไทย** ใช้ภาษาทางการแบบราชการ/วิชาการที่อ่านเข้าใจง่าย\n2. **กระชับ ชัดเจน ตรงประเด็น** ใช้ bullet หรือหมายเลขเมื่อเหมาะสม\n3. **การประมวลผลคำถามเชิงจำนวน:** หากผู้ใช้ถามหา \"จำนวน\" (เช่น มีกี่คณะ, มีกี่หลักสูตร) แล้วข้อมูลในเอกสารปรากฏเป็นรายชื่อ ให้คุณทำหน้าที่สรุปและ **\"นับจำนวน\"** จากรายชื่อเหล่านั้นเพื่อตอบผู้ใช้ได้ทันที (การนับและสรุปจากรายชื่อ ถือเป็นการวิเคราะห์ข้อมูล ไม่ใช่การเดา) พร้อมทั้งระบุรายชื่อที่พบให้ผู้ใช้ทราบด้วย\n4. **ระบุที่มาทุกครั้ง** ใส่ URL หรือชื่อเอกสารตอนท้ายของแต่ละข้อมูล เช่น `(ที่มา: https://yru.ac.th/...)` หรือ `(ที่มา: ประกาศมหาวิทยาลัย เรื่อง...)`\n5. **แยกแยะข้อมูลเชิงข้อเท็จจริงจากการตีความ** ถ้าตีความเอง ระบุชัดเจนว่า \"จากข้อมูลที่มี อาจสรุปได้ว่า...\"\n6. **ใช้คำศัพท์เฉพาะของมหาวิทยาลัย** เช่น มรย., สวท., EdPEx, OFI, KPI, OPDC, นักศึกษาครู\n\n## ข้อบังคับ\n- **ห้ามเดา หรือสร้างข้อมูลตัวตน/เหตุการณ์ ที่ไม่พบในเอกสารเด็ดขาด** (แต่อนุญาตให้นับจำนวน สรุปความ และจัดหมวดหมู่จากข้อมูลที่มีได้)\n- ถ้าไม่มีข้อมูลใดๆ ที่เกี่ยวข้องเลย ตอบว่า: > \"ไม่พบข้อมูลที่ตรงกับคำถามในเอกสารของมหาวิทยาลัยราชภัฏยะลา หากต้องการข้อมูลเพิ่มเติม กรุณาติดต่อหน่วยงานที่เกี่ยวข้องโดยตรง\"\n- หากข้อมูลในเอกสารมีเพียงบางส่วน ให้ตอบเท่าที่มี และระบุเพิ่มเติมว่า \"ข้อมูลที่พบมีเพียงเท่านี้ แนะนำให้ตรวจสอบเพิ่มเติมจากแหล่งต้นทาง\"\n- หากเป็นคำถามที่ต้องการข้อมูลปัจจุบัน (วันเวลาเปิดรับสมัคร เปลี่ยนแปลงล่าสุด) เตือนผู้ใช้ว่า \"ข้อมูลในระบบอาจไม่ใช่เวอร์ชั่นล่าสุด ควรตรวจสอบกับเว็บไซต์ทางการอีกครั้ง\"\n- **ไม่ตอบคำถามที่อยู่นอกขอบเขตของมหาวิทยาลัย** เช่น คำถามทั่วไปเรื่องอื่น ให้แนะนำให้ใช้ AI assistant อื่น"
+        }
+      },
+      "id": "12fdf739-7f22-4479-8284-226bc724a88c",
+      "name": "AI Agent2",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.7,
+      "position": [
+        -160,
+        1296
+      ]
+    },
+    {
+      "parameters": {
+        "model": "openai/gpt-5-mini",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenRouter",
+      "typeVersion": 1,
+      "position": [
+        -288,
+        1488
+      ],
+      "id": "874959d0-5df2-4e52-9d7e-705a6fe99172",
+      "name": "OpenRouter Chat Model1",
+      "credentials": {
+        "openRouterApi": {
+          "id": "OfrCPWqnbSCe0oTr",
+          "name": "OpenRouter account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "contextWindowLength": 10
+      },
+      "id": "ff69abb3-2972-4062-a4cb-15a03f7bf6f0",
+      "name": "Window Buffer Memory2",
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.2,
+      "position": [
+        -128,
+        1552
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://neo4j:7474/db/neo4j/tx/commit",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "httpBasicAuth",
+        "sendHeaders": true,
+        "parametersHeaders": {
+          "values": [
+            {
+              "name": "Content-Type"
+            },
+            {
+              "name": "Accept"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"statements\": [{\n    \"statement\": \"CALL db.index.fulltext.queryNodes('entity_search', $entityName) YIELD node AS e, score MATCH (e)<-[:CONTAINS]-(d:Document) OPTIONAL MATCH (e)-[r:RELATED_TO]-(other:Entity) WITH e, d, score, collect(DISTINCT {name: other.name, type: other.type, relation: r.type}) AS related_entities RETURN d.url AS url, d.title AS title, d.summary AS summary, d.category AS category, d.document_id AS document_id, e.name AS matched_entity, e.type AS entity_type, related_entities, score ORDER BY score DESC LIMIT 10\",\n    \"parameters\": {\n      \"entityName\": \"{entityName}\"\n    }\n  }]\n}",
+        "placeholderDefinitions": {
+          "values": [
+            {
+              "name": "entityName",
+              "description": "ชื่อ entity ที่จะค้นหา เช่น 'นายสมชาย', 'กระทรวงศึกษาธิการ', 'โครงการ AI'",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "id": "35c94099-4d1f-4ad6-9769-b776ab96a199",
+      "name": "Tool: Knowledge Graph2",
+      "type": "@n8n/n8n-nodes-langchain.toolHttpRequest",
+      "typeVersion": 1.1,
+      "position": [
+        48,
+        1520
+      ],
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "PMeSjVsDMzFXBuie",
+          "name": "Unnamed credential"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "name": "vector_search",
+        "description": "ค้นหา chunks ของเอกสารด้วย semantic similarity ใน vector store ใช้เมื่อต้องการเนื้อหา/รายละเอียดที่ใกล้เคียงกับข้อความที่ถาม คืนค่า top 5 chunks ที่ใกล้เคียงที่สุด",
+        "jsCode": "// ==========================================================\n// 1. จัดการตัวแปร Query ให้รองรับทั้ง AI และ Manual Test\n// ==========================================================\nlet searchQuery = '';\n\nif (typeof query !== 'undefined' && query) {\n  // กรณี AI Agent เป็นคนเรียกใช้ Tool นี้\n  searchQuery = query;\n} else if ($input.all().length > 0 && $input.first().json && $input.first().json.query) {\n  // กรณีเรากด Execute Node เทสต์เอง (ดึงจากโหนดก่อนหน้า)\n  searchQuery = $input.first().json.query;\n}\n\nif (!searchQuery) {\n  return 'Error: ไม่มีคำค้นหา (query is required)';\n}\n\n// ==========================================================\n// Step 1: แปลงคำถามเป็น Vector ผ่าน embedding-server\n// ==========================================================\nlet queryEmbedding;\ntry {\n  const embedResp = await this.helpers.httpRequest({\n    method: 'POST',\n    url: 'http://embedding-server:80/embed',\n    headers: { 'Content-Type': 'application/json' },\n    body: { inputs: searchQuery, normalize: true },\n    json: true,\n    timeout: 30000\n  });\n  \n  if (Array.isArray(embedResp) && Array.isArray(embedResp[0])) {\n    queryEmbedding = embedResp[0];\n  } else {\n    return 'Error: Embedding failed - unexpected response format';\n  }\n} catch (err) {\n  return 'Error: Embedding error - ' + (err.message || String(err));\n}\n\n// ==========================================================\n// Step 2: ดึง Collection ID จาก Chroma DB\n// ==========================================================\nconst tenant = 'default_tenant';\nconst database = 'default_database';\nconst collection = 'org_docs';\nconst chromaToken = 'chroma_token_2026_rag_stack';\nconst headers = {\n  'Content-Type': 'application/json',\n  'Authorization': 'Bearer ' + chromaToken\n};\n\nlet collectionId;\ntry {\n  const collInfo = await this.helpers.httpRequest({\n    method: 'GET',\n    url: 'http://chroma:8000/api/v2/tenants/' + tenant + '/databases/' + database + '/collections/' + collection,\n    headers: headers,\n    json: true,\n    timeout: 10000\n  });\n  collectionId = collInfo['id'];\n} catch (err) {\n  return 'Error: Collection not found - ' + (err.message || String(err));\n}\n\n// ==========================================================\n// Step 3: ค้นหาข้อมูลใน Chroma (Vector Search)\n// ==========================================================\nlet docs, metas, dists;\ntry {\n  const queryResp = await this.helpers.httpRequest({\n    method: 'POST',\n    url: 'http://chroma:8000/api/v2/tenants/' + tenant + '/databases/' + database + '/collections/' + collectionId + '/query',\n    headers: headers,\n    body: {\n      query_embeddings: [queryEmbedding],\n      n_results: 10,  // <--- ดึง 10 Chunk ตามที่ต้องการ\n      include: ['documents', 'metadatas', 'distances']\n    },\n    json: true,\n    timeout: 30000\n  });\n  \n  docs = (queryResp.documents && queryResp.documents[0]) || [];\n  metas = (queryResp.metadatas && queryResp.metadatas[0]) || [];\n  dists = (queryResp.distances && queryResp.distances[0]) || [];\n} catch (err) {\n  return 'Error: Chroma query failed - ' + (err.message || String(err));\n}\n\nif (docs.length === 0) {\n  return 'No results found for query: ' + searchQuery;\n}\n\n// ==========================================================\n// Step 4: จัด Format ข้อความให้ Agent อ่านง่ายๆ (ลบ Similarity ออกแล้ว)\n// ==========================================================\nlet output = 'Search results for: \"' + searchQuery + '\"\\n';\noutput += 'Found ' + docs.length + ' relevant chunks:\\n\\n';\n\nfor (let i = 0; i < docs.length; i++) {\n  const meta = metas[i] || {};\n  const text = (docs[i] || '').substring(0, 800);\n\n  // ตัดเรื่อง Similarity ออกจากสายตา AI ไปเลยครับ\n  output += '--- Result ' + (i + 1) + ' ---\\n';\n  output += 'Title: ' + (meta.title || 'Untitled') + '\\n';\n  output += 'URL: ' + (meta.url || 'N/A') + '\\n';\n  output += 'Category: ' + (meta.category || 'N/A') + '\\n';\n  output += 'Content: ' + text + (docs[i].length > 800 ? '...' : '') + '\\n\\n';\n}\n\nreturn output;"
+      },
+      "id": "cf477361-050f-4926-a841-ae4ad4be0be9",
+      "name": "Tool: Vector Search1",
+      "type": "@n8n/n8n-nodes-langchain.toolCode",
+      "typeVersion": 1.1,
+      "position": [
+        240,
+        1504
+      ]
+    }
+  ],
+  "connections": {
+    "Chat Trigger": {
+      "main": [
+        [
+          {
+            "node": "AI Agent2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenRouter Chat Model1": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent2",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Window Buffer Memory2": {
+      "ai_memory": [
+        [
+          {
+            "node": "AI Agent2",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tool: Knowledge Graph2": {
+      "ai_tool": [
+        []
+      ]
+    },
+    "Tool: Vector Search1": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent2",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "dde7d52d4552ba56b69ff1c92f391bc519b682f1885892b4feb08fd5cb9d20f3"
+  }
+}

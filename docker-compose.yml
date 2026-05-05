@@ -1,0 +1,189 @@
+# =====================================================================
+# RAG Stack v2 - Knowledge Pipeline
+# n8n + PostgreSQL + Chroma + Neo4j + Apache Tika + Ollama
+# LLM provider: OpenRouter (cloud) — Ollama optional for local fallback
+# =====================================================================
+
+services:
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: rag-postgres
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_DB=${POSTGRES_DEFAULT_DB}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      # init script สร้าง database rag_app และตาราง crawled_urls / crawl_jobs
+      - ./postgres-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DEFAULT_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - rag-network
+
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    container_name: rag-n8n
+    restart: unless-stopped
+    ports:
+      - "5678:5678"
+    environment:
+      - DB_TYPE=postgresdb
+      - DB_POSTGRESDB_HOST=postgres
+      - DB_POSTGRESDB_PORT=5432
+      - DB_POSTGRESDB_DATABASE=${POSTGRES_DEFAULT_DB}
+      - DB_POSTGRESDB_USER=${POSTGRES_USER}
+      - DB_POSTGRESDB_PASSWORD=${POSTGRES_PASSWORD}
+      - N8N_HOST=${N8N_HOST:-localhost}
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=http
+      - WEBHOOK_URL=http://${N8N_HOST:-localhost}:5678/
+      - GENERIC_TIMEZONE=Asia/Bangkok
+      - TZ=Asia/Bangkok
+      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY}
+      - N8N_RUNNERS_ENABLED=true
+      - N8N_DIAGNOSTICS_ENABLED=false
+      - N8N_PERSONALIZATION_ENABLED=false
+      - NODE_FUNCTION_ALLOW_EXTERNAL=*
+      # เพิ่ม env สำหรับเรียก service อื่นใน network
+      - TIKA_URL=http://tika:9998
+      - CHROMA_URL=http://chroma:8000
+      - NEO4J_URL=http://neo4j:7474
+      - OLLAMA_URL=http://ollama:11434
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./shared:/data/shared
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - rag-network
+
+  # -------------------------------------------------------------------
+  # Apache Tika - extract text from any document format
+  # latest-full = มี OCR (Tesseract) ติดมาด้วย รองรับ PDF/DOCX/XLS/PPT/HTML/Image
+  # -------------------------------------------------------------------
+  tika:
+    image: apache/tika:latest-full
+    container_name: rag-tika
+    restart: unless-stopped
+    ports:
+      - "9998:9998"
+    networks:
+      - rag-network
+    # เพิ่ม memory เพราะ Tika ใช้ Java + OCR
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+
+  chroma:
+    image: chromadb/chroma:latest
+    container_name: rag-chroma
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - IS_PERSISTENT=TRUE
+      - PERSIST_DIRECTORY=/chroma/chroma
+      - ANONYMIZED_TELEMETRY=FALSE
+      - CHROMA_SERVER_AUTHN_PROVIDER=chromadb.auth.token_authn.TokenAuthenticationServerProvider
+      - CHROMA_SERVER_AUTHN_CREDENTIALS=${CHROMA_AUTH_TOKEN}
+      - CHROMA_AUTH_TOKEN_TRANSPORT_HEADER=Authorization
+    volumes:
+      - chroma_data:/chroma/chroma
+    networks:
+      - rag-network
+  
+
+  neo4j:
+    image: neo4j:5-community
+    container_name: rag-neo4j
+    restart: unless-stopped
+    ports:
+      - "7474:7474"
+      - "7687:7687"
+    environment:
+      - NEO4J_AUTH=${NEO4J_USER}/${NEO4J_PASSWORD}
+      - NEO4J_PLUGINS=["apoc"]
+      - NEO4J_apoc_export_file_enabled=true
+      - NEO4J_apoc_import_file_enabled=true
+      - NEO4J_apoc_import_file_use__neo4j__config=true
+      - NEO4J_dbms_security_procedures_unrestricted=apoc.*
+      - NEO4J_server_memory_heap_initial__size=512m
+      - NEO4J_server_memory_heap_max__size=2G
+      - NEO4J_server_memory_pagecache_size=1G
+    volumes:
+      - neo4j_data:/data
+      - neo4j_logs:/logs
+      - neo4j_import:/var/lib/neo4j/import
+      - neo4j_plugins:/plugins
+      - ./neo4j-init:/import-init:ro
+    networks:
+      - rag-network
+
+  # Ollama เก็บไว้สำหรับ embedding ภายในองค์กร (ไม่ต้องส่ง text ออก cloud)
+  # LLM ตัวหลักจะใช้ OpenRouter (cloud) ผ่าน OpenAI-compatible API
+  ollama:
+    image: ollama/ollama:latest
+    container_name: rag-ollama
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    environment:
+      - OLLAMA_KEEP_ALIVE=24h
+      - OLLAMA_HOST=0.0.0.0
+    volumes:
+      - ollama_data:/root/.ollama
+    networks:
+      - rag-network
+    # uncomment ถ้ามี GPU NVIDIA
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+  embedding-server:
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-latest
+    container_name: rag-embeddings
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    volumes:
+      - embedding_data:/data
+    environment:
+      MODEL_ID: "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+      HF_HUB_ENABLE_HF_TRANSFER: "0"
+      MAX_BATCH_TOKENS: "16384"
+      MAX_CONCURRENT_REQUESTS: "128"
+      PORT: "80"
+    networks:
+      - rag-network
+    deploy:
+      resources:
+        limits:
+          memory: 6G
+volumes:
+  postgres_data:
+  n8n_data:
+  chroma_data:
+  neo4j_data:
+  neo4j_logs:
+  neo4j_import:
+  neo4j_plugins:
+  ollama_data:
+  embedding_data:
+
+
+networks:
+  rag-network:
+    driver: bridge

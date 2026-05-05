@@ -1,0 +1,23 @@
+# Secrets - ห้าม commit
+.env
+.env.*.bak.*
+*.key
+*.pem
+
+# ข้อมูลผู้ใช้และเอกสารองค์กร
+shared/*
+!shared/.gitkeep
+backups/
+
+# OS junk
+Thumbs.db
+.DS_Store
+desktop.ini
+
+# IDE
+.vscode/
+.idea/
+
+# Logs
+*.log
+logs/

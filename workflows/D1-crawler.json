@@ -1,0 +1,238 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO crawled_urls (url, domain, depth, parent_url, content_type, http_status, crawl_job_id, status, error_message)\nSELECT url, domain, depth, parent_url, content_type, http_status, crawl_job_id, status, error_message\nFROM jsonb_to_record($1::jsonb) AS x(\n  url text, domain text, depth int, parent_url text,\n  content_type text, http_status int, crawl_job_id int,\n  status text, error_message text\n)\nON CONFLICT (url) DO NOTHING\nRETURNING id, url",
+        "options": {
+          "queryReplacement": "={{ $json.payload }}"
+        }
+      },
+      "id": "7ea2649d-4132-4142-8e65-b2071f8302c5",
+      "name": "Insert URLs (skip duplicates)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2352,
+        592
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "McuvVscXKEMKa38I",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "formTitle": "Web Crawler",
+        "formDescription": "ใส่ URL เริ่มต้นเพื่อ crawl — URL ที่มีในระบบจะถูก UPDATE ด้วยข้อมูลล่าสุด",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "domain",
+              "placeholder": "https://example.com",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "max_depth",
+              "fieldType": "number",
+              "placeholder": "2"
+            },
+            {
+              "fieldLabel": "max_urls",
+              "fieldType": "number",
+              "placeholder": "200"
+            },
+            {
+              "fieldLabel": "scope",
+              "fieldType": "dropdown",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "same_domain"
+                  },
+                  {
+                    "option": "same_subdomain"
+                  },
+                  {
+                    "option": "any_domain"
+                  },
+                  {
+                    "option": "url_list_only"
+                  }
+                ]
+              },
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "use_sitemap",
+              "fieldType": "dropdown",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "yes"
+                  },
+                  {
+                    "option": "no"
+                  }
+                ]
+              }
+            },
+            {
+              "fieldLabel": "allowed_domains",
+              "placeholder": "(ไม่บังคับ) คั่นด้วย comma"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "11765b3b-86f2-419d-bc38-ca2ab5469ddd",
+      "name": "Form Trigger2",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        1440,
+        592
+      ],
+      "webhookId": "54f774c0-dd6c-486b-87e0-ac05e3e0c37a"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO crawl_jobs (domain, max_depth, max_urls, status, started_at)\nVALUES ($1, $2, $3, 'running', NOW())\nON CONFLICT (domain) DO UPDATE SET\n  max_depth   = EXCLUDED.max_depth,\n  max_urls    = EXCLUDED.max_urls,\n  status      = 'running',\n  started_at  = NOW(),\n  completed_at = NULL,\n  urls_discovered = 0\nRETURNING id",
+        "options": {
+          "queryReplacement": "={{ $json.domain }},={{ parseInt($json.max_depth) || 2 }},={{ parseInt($json.max_urls) || 200 }}"
+        }
+      },
+      "id": "2945e446-2794-463d-b9af-8c7d2f08fcdc",
+      "name": "Create Crawl Job2",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1664,
+        592
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "McuvVscXKEMKa38I",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// === BFS Crawler ===\nconst formData = $('Form Trigger2').first().json;\nconst jobId = $input.first().json.id;\n\nconst rawDomain = (formData.domain || '').trim();\nconst startUrl = rawDomain.startsWith('http') ? rawDomain : `https://${rawDomain}`;\nconst maxDepth = parseInt(formData.max_depth) || 2;\nconst maxUrls = parseInt(formData.max_urls) || 200;\nconst scope = formData.scope || 'same_domain';\nconst useSitemap = (formData.use_sitemap || 'yes') === 'yes';\nconst allowedDomains = (formData.allowed_domains || '')\n  .split(',').map(s => s.trim().toLowerCase()).filter(Boolean);\n\nfunction parseUrl(url) {\n  if (!url) return null;\n  const m = url.match(/^(https?:)\\/\\/([^\\/\\?#]+)([^\\?#]*)(\\?[^#]*)?(#.*)?$/i);\n  if (!m) return null;\n  return {\n    protocol: m[1],\n    hostname: m[2].toLowerCase(),\n    pathname: m[3] || '/',\n    search: m[4] || '',\n    href: m[1] + '//' + m[2].toLowerCase() + (m[3] || '/') + (m[4] || '')\n  };\n}\n\nfunction resolveUrl(href, baseUrl) {\n  if (!href) return null;\n  href = href.trim();\n  if (!href || href.startsWith('javascript:') || href.startsWith('mailto:') ||\n      href.startsWith('tel:') || href.startsWith('#') || href.startsWith('data:')) return null;\n  if (href.startsWith('http')) return href;\n  if (href.startsWith('//')) {\n    const base = parseUrl(baseUrl);\n    return base ? base.protocol + href : null;\n  }\n  const base = parseUrl(baseUrl);\n  if (!base) return null;\n  if (href.startsWith('/')) {\n    return base.protocol + '//' + base.hostname + href;\n  }\n  const basePath = base.pathname.replace(/\\/[^\\/]*$/, '/');\n  return base.protocol + '//' + base.hostname + basePath + href;\n}\n\nfunction normalizeURL(url) {\n  const p = parseUrl(url);\n  if (!p) return null;\n  let path = p.pathname;\n  const parts = path.split('/').filter(Boolean);\n  const stack = [];\n  for (const part of parts) {\n    if (part === '..') stack.pop();\n    else if (part !== '.') stack.push(part);\n  }\n  path = '/' + stack.join('/');\n  if (path.length > 1 && path.endsWith('/')) {\n    path = path.slice(0, -1);\n  }\n  return p.protocol + '//' + p.hostname + path + p.search;\n}\n\nfunction extractLinks(html, baseUrl) {\n  const links = new Set();\n  if (!html) return [];\n  const aRegex = /<a\\b[^>]*?href\\s*=\\s*[\"']([^\"']+)[\"']/gi;\n  let m;\n  while ((m = aRegex.exec(html)) !== null) {\n    const abs = resolveUrl(m[1], baseUrl);\n    if (abs) links.add(abs);\n  }\n  return Array.from(links);\n}\n\nfunction extractSitemapUrls(xml) {\n  const urls = new Set();\n  if (!xml) return [];\n  const locRegex = /<loc>\\s*([^<\\s]+)\\s*<\\/loc>/gi;\n  let m;\n  while ((m = locRegex.exec(xml)) !== null) {\n    urls.add(m[1].trim());\n  }\n  return Array.from(urls);\n}\n\nconst startParsed = parseUrl(startUrl);\nif (!startParsed) {\n  throw new Error(`Cannot parse URL: ${startUrl}`);\n}\nconst baseDomain = startParsed.hostname;\n\nfunction isDomainAllowed(hostname) {\n  if (scope === 'any_domain') return true;\n  if (scope === 'url_list_only') return hostname === baseDomain;\n  const lhost = hostname.toLowerCase();\n  if (scope === 'same_subdomain') return lhost === baseDomain;\n  const rootBase = baseDomain.split('.').slice(-2).join('.');\n  if (lhost === rootBase || lhost.endsWith('.' + rootBase)) return true;\n  for (const allowed of allowedDomains) {\n    if (lhost === allowed || lhost.endsWith('.' + allowed)) return true;\n  }\n  return false;\n}\n\nasync function httpGet(url, isXml) {\n  return await this.helpers.httpRequest({\n    method: 'GET',\n    url,\n    headers: {\n      'User-Agent': 'Mozilla/5.0 (compatible; OrgRAGCrawler/1.0)',\n      'Accept': isXml ? 'application/xml,text/xml,*/*' : 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',\n      'Accept-Language': 'th,en;q=0.9'\n    },\n    returnFullResponse: true,\n    timeout: 20000,\n    json: false,\n    ignoreHttpStatusErrors: true,\n    followRedirect: true\n  });\n}\n\nconst skipExt = /\\.(jpg|jpeg|png|gif|svg|ico|css|js|woff|woff2|ttf|eot|mp4|mp3|wav|zip|rar|7z|tar|gz)(\\?|#|$)/i;\n\nconst visited = new Set();\nconst queue = [];\nconst results = [];\nconst startTime = Date.now();\nconst maxRunMs = 5 * 60 * 1000;\n\nlet sitemapCount = 0;\nif (useSitemap && scope !== 'url_list_only') {\n  const sitemapPaths = ['/sitemap.xml', '/sitemap_index.xml', '/sitemap-index.xml', '/wp-sitemap.xml'];\n  for (const path of sitemapPaths) {\n    const sitemapUrl = startParsed.protocol + '//' + startParsed.hostname + path;\n    try {\n      const resp = await httpGet.call(this, sitemapUrl, true);\n      if (resp.statusCode >= 200 && resp.statusCode < 400) {\n        const xml = typeof resp.body === 'string' ? resp.body : String(resp.body || '');\n        const urls = extractSitemapUrls(xml);\n        const isIndex = xml.includes('<sitemapindex');\n        if (isIndex) {\n          for (const subUrl of urls.slice(0, 10)) {\n            try {\n              const subResp = await httpGet.call(this, subUrl, true);\n              if (subResp.statusCode >= 200 && subResp.statusCode < 400) {\n                const subXml = typeof subResp.body === 'string' ? subResp.body : String(subResp.body || '');\n                const subUrls = extractSitemapUrls(subXml);\n                for (const u of subUrls) {\n                  const norm = normalizeURL(u);\n                  if (norm) {\n                    queue.push({ url: norm, depth: 1, parent_url: sitemapUrl });\n                    sitemapCount++;\n                  }\n                }\n              }\n            } catch {}\n          }\n        } else {\n          for (const u of urls) {\n            const norm = normalizeURL(u);\n            if (norm) {\n              queue.push({ url: norm, depth: 1, parent_url: sitemapUrl });\n              sitemapCount++;\n            }\n          }\n        }\n        break;\n      }\n    } catch {}\n  }\n}\n\nqueue.unshift({ url: normalizeURL(startParsed.href), depth: 0, parent_url: null });\n\nlet pageCount = 0;\nlet linksFound = 0;\n\nwhile (queue.length > 0 && (Date.now() - startTime) < maxRunMs && visited.size < maxUrls) {\n  const item = queue.shift();\n  if (!item) break;\n  const { url, depth, parent_url } = item;\n  const norm = normalizeURL(url);\n  if (!norm || visited.has(norm) || depth > maxDepth) continue;\n  const parsed = parseUrl(norm);\n  if (!parsed) continue;\n  if (!isDomainAllowed(parsed.hostname)) continue;\n  visited.add(norm);\n\n  if (skipExt.test(norm)) {\n    results.push({\n      url: norm, domain: parsed.hostname, depth, parent_url,\n      content_type: 'static', http_status: null,\n      crawl_job_id: jobId, status: 'skipped', error_message: null\n    });\n    continue;\n  }\n\n  try {\n    const resp = await httpGet.call(this, norm, false);\n    const ct = ((resp.headers && (resp.headers['content-type'] || resp.headers['Content-Type'])) || 'unknown').toString();\n    const isOk = resp.statusCode >= 200 && resp.statusCode < 400;\n    if (isOk && ct.includes('text/html') && depth < maxDepth && scope !== 'url_list_only') {\n      const html = typeof resp.body === 'string' ? resp.body : String(resp.body || '');\n      const links = extractLinks(html, norm);\n      linksFound += links.length;\n      pageCount++;\n      for (const link of links) {\n        const ln = normalizeURL(link);\n        if (ln && !visited.has(ln)) {\n          queue.push({ url: ln, depth: depth + 1, parent_url: norm });\n        }\n      }\n    }\n    results.push({\n      url: norm, domain: parsed.hostname, depth, parent_url,\n      content_type: ct, http_status: resp.statusCode,\n      crawl_job_id: jobId,\n      status: isOk ? 'pending' : 'failed',\n      error_message: isOk ? null : `HTTP ${resp.statusCode}`\n    });\n  } catch (err) {\n    results.push({\n      url: norm, domain: parsed.hostname, depth, parent_url,\n      content_type: 'error', http_status: null,\n      crawl_job_id: jobId, status: 'failed',\n      error_message: (err && err.message) || String(err)\n    });\n  }\n  await new Promise(r => setTimeout(r, 300));\n}\n\nconsole.log(`Crawled ${results.length} URLs (visited ${visited.size}, pages ${pageCount}, links ${linksFound}, sitemap ${sitemapCount})`);\n\nreturn results.map(r => ({ json: r }));\n"
+      },
+      "id": "d8738758-dc2b-4be3-8e42-2480568613ba",
+      "name": "BFS Crawler2",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1888,
+        592
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// แปลง row → JSON object สำหรับ jsonb_to_record\nreturn $input.all().map(item => {\n  const r = item.json;\n  const cleanRecord = {\n    url: r.url || null,\n    domain: r.domain || null,\n    depth: r.depth != null ? Number(r.depth) : null,\n    parent_url: r.parent_url || null,\n    content_type: r.content_type || 'unknown',\n    http_status: r.http_status != null ? Number(r.http_status) : null,\n    crawl_job_id: r.crawl_job_id != null ? Number(r.crawl_job_id) : null,\n    status: r.status || 'pending',\n    error_message: r.error_message || null\n  };\n  return { json: { payload: JSON.stringify(cleanRecord) } };\n});\n"
+      },
+      "id": "9dcd1059-37de-43d8-a32e-0b18ce1b1fa2",
+      "name": "To JSON Payload2",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2112,
+        592
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE crawl_jobs SET\n  status='completed',\n  urls_discovered=(SELECT COUNT(*) FROM crawled_urls WHERE crawl_job_id=$1),\n  completed_at=NOW()\nWHERE id=$1\nRETURNING id, domain, urls_discovered",
+        "options": {
+          "queryReplacement": "={{ $('Create Crawl Job2').first().json.id }}"
+        }
+      },
+      "id": "6318f7ef-5390-483f-9260-040caaba09b4",
+      "name": "Mark Job Complete3",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2560,
+        592
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "McuvVscXKEMKa38I",
+          "name": "Postgres account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Insert URLs (skip duplicates)": {
+      "main": [
+        [
+          {
+            "node": "Mark Job Complete3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Form Trigger2": {
+      "main": [
+        [
+          {
+            "node": "Create Crawl Job2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Crawl Job2": {
+      "main": [
+        [
+          {
+            "node": "BFS Crawler2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "BFS Crawler2": {
+      "main": [
+        [
+          {
+            "node": "To JSON Payload2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "To JSON Payload2": {
+      "main": [
+        [
+          {
+            "node": "Insert URLs (skip duplicates)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "dde7d52d4552ba56b69ff1c92f391bc519b682f1885892b4feb08fd5cb9d20f3"
+  }
+}

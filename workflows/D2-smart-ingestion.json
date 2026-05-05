@@ -1,0 +1,1619 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst returnItems = [];\n\nfor (const item of items) {\n  let rawUrl = (item.json.url || '').toString();\n  let url = rawUrl.replace(/[\\s\"']+/g, '');\n  if (!url) continue;\n  url = url.replace(/^\\/+/, '');\n  if (!url.match(/^https?:\\/\\//i)) url = 'https://' + url;\n  url = url.replace(/[^\\x21-\\x7Eก-๙]/g, '');\n\n  let domain = '';\n  try {\n    const u = new URL(url);\n    domain = u.hostname.replace(/^www\\./, '');\n  } catch (err) {\n    const match = url.match(/^https?:\\/\\/([^\\/?#]+)(?:[\\/?#]|$)/i);\n    domain = match ? match[1].replace(/^www\\./, '') : 'unknown-domain';\n  }\n\n  returnItems.push({ json: { ...item.json, url: url, domain: domain } });\n}\n\nreturn returnItems;\n"
+      },
+      "id": "fe1f036d-4709-4240-892a-a2a7658b964a",
+      "name": "Normalize URL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -9888,
+        6064
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, url, domain, content_type, status, document_id, processed_at\nFROM crawled_urls WHERE url = $1 LIMIT 1",
+        "options": {
+          "queryReplacement": "={{ $json.url }}"
+        }
+      },
+      "id": "73074167-5b1b-4a41-82f0-61a42ad82774",
+      "name": "Check Existing URL",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        -9664,
+        6064
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "McuvVscXKEMKa38I",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const urlData = $('Normalize URL').item.json;\nconst dbResults = $input.all();\n\nlet existingId = null, existingDocId = null, wasProcessed = false, existingStatus = null;\n\nif (dbResults.length > 0 && dbResults[0].json && dbResults[0].json.id) {\n  existingId = dbResults[0].json.id;\n  existingDocId = dbResults[0].json.document_id;\n  existingStatus = dbResults[0].json.status;\n  wasProcessed = existingStatus === 'processed';\n  console.log('Existing URL: id=' + existingId + ' status=' + existingStatus);\n} else {\n  console.log('New URL — will insert');\n}\n\nreturn [{\n  json: {\n    ...urlData,\n    existing_id: existingId,\n    existing_doc_id: existingDocId,\n    existing_status: existingStatus,\n    was_processed: wasProcessed,\n    is_new: existingId === null\n  }\n}];\n"
+      },
+      "id": "c16076e4-6e1b-4f6b-994a-2087e78ee7fb",
+      "name": "Evaluate Existing",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -9456,
+        6064
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO crawled_urls (url, domain, depth, status, discovered_at, updated_at)\nVALUES ($1, $2, 0, 'processing', NOW(), NOW())\nON CONFLICT (url) DO UPDATE SET status='processing', error_message=NULL, updated_at=NOW()\nRETURNING id",
+        "options": {
+          "queryReplacement": "={{ $json.url }},={{ $json.domain }}"
+        }
+      },
+      "id": "95f4d678-0d34-427f-8a2f-1b1c6b251ad4",
+      "name": "Upsert URL Get ID",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        -9232,
+        6064
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "McuvVscXKEMKa38I",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const evalData = $('Evaluate Existing').item.json;\nconst upsertResult = $input.first().json;\nreturn [{\n  json: {\n    ...evalData,\n    crawled_url_id: upsertResult.id,\n    pipeline_started_at: new Date().toISOString()\n  }\n}];\n"
+      },
+      "id": "206264a6-5766-46e8-a0f7-2903d8a5595f",
+      "name": "Combine URL Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -9008,
+        6064
+      ]
+    },
+    {
+      "parameters": {
+        "method": "HEAD",
+        "url": "={{ $json.url }}",
+        "options": {
+          "redirect": {
+            "redirect": {
+              "maxRedirects": 5
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 15000
+        }
+      },
+      "id": "06cfbe9a-69d2-4218-928b-c1817f9e27c3",
+      "name": "HEAD Request",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -8784,
+        6064
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const urlData = $('Combine URL Data').item.json;\nconst headResp = $input.first().json || {};\n\nlet contentType = '';\nlet contentLength = 0;\nif (headResp.headers) {\n  contentType = (headResp.headers['content-type'] || headResp.headers['Content-Type'] || '').toLowerCase();\n  contentLength = parseInt(headResp.headers['content-length'] || headResp.headers['Content-Length'] || '0');\n}\n\nconst url = urlData.url.toLowerCase();\nlet docType = 'unknown';\n\nif (contentType.indexOf('pdf') >= 0 || url.endsWith('.pdf')) docType = 'pdf';\nelse if (contentType.indexOf('msword') >= 0 || contentType.indexOf('wordprocessingml') >= 0\n        || url.endsWith('.docx') || url.endsWith('.doc')) docType = 'word';\nelse if (contentType.indexOf('excel') >= 0 || contentType.indexOf('spreadsheetml') >= 0\n        || contentType.indexOf('ms-excel') >= 0 || url.endsWith('.xlsx') || url.endsWith('.xls')) docType = 'excel';\nelse if (contentType.indexOf('powerpoint') >= 0 || contentType.indexOf('presentationml') >= 0\n        || url.endsWith('.pptx') || url.endsWith('.ppt')) docType = 'powerpoint';\nelse if (contentType.indexOf('image/') >= 0\n        || url.match(/\\.(png|jpg|jpeg|gif|bmp|tiff?|webp)$/)) docType = 'image';\nelse if (contentType.indexOf('html') >= 0 || contentType.indexOf('xhtml') >= 0\n        || url.match(/\\.(html?|xhtml)$/)) docType = 'html';\nelse if (contentType.indexOf('text/plain') >= 0 || url.endsWith('.txt')) docType = 'text';\nelse docType = 'html';\n\nconsole.log('Type: ' + docType + ' | content-type: ' + contentType + ' | size: ' + contentLength);\n\nreturn [{\n  json: { ...urlData, content_type: contentType, content_length: contentLength, doc_type: docType }\n}];\n"
+      },
+      "id": "d28d800b-aa80-4de7-b8ca-281ce8acb61d",
+      "name": "Detect Document Type",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -8576,
+        6064
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "options": {
+          "redirect": {
+            "redirect": {
+              "maxRedirects": 5
+            }
+          },
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "file"
+            }
+          },
+          "timeout": 60000
+        }
+      },
+      "id": "0eb14411-2825-4941-a4af-174aa9b81dff",
+      "name": "Download File",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -8352,
+        6064
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "c-html",
+                    "leftValue": "={{ $('Detect Document Type').item.json.doc_type }}",
+                    "rightValue": "html",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "html"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "c-pdf",
+                    "leftValue": "={{ $('Detect Document Type').item.json.doc_type }}",
+                    "rightValue": "pdf",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "pdf"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "c-image",
+                    "leftValue": "={{ $('Detect Document Type').item.json.doc_type }}",
+                    "rightValue": "image",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "image"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "c-excel",
+                    "leftValue": "={{ $('Detect Document Type').item.json.doc_type }}",
+                    "rightValue": "excel",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "excel"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "c-word",
+                    "leftValue": "={{ $('Detect Document Type').item.json.doc_type }}",
+                    "rightValue": "word",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "word"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "390092c0-b130-490e-9d4a-a5b5f8857164",
+      "name": "Route by Type",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        -8128,
+        6064
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "http://tika:9998/tika",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "text/plain"
+            },
+            {
+              "name": "Content-Type",
+              "value": "text/html"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "data",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 60000
+        }
+      },
+      "id": "6e0556f6-4f68-449f-b4c7-7d34af5da2ab",
+      "name": "Tika HTML",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -7904,
+        5680
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "http://tika:9998/tika",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "text/plain"
+            },
+            {
+              "name": "X-Tika-PDFOcrStrategy",
+              "value": "no_ocr"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "data",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 90000
+        }
+      },
+      "id": "b4b9c98a-b67d-43ab-ac10-2fedc3cdcd0a",
+      "name": "Tika PDF text-only",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -7904,
+        5936
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const urlData = $('Detect Document Type').item.json;\nconst tikaResp = $input.first();\n\nlet rawText = '';\nif (typeof tikaResp.json === 'string') rawText = tikaResp.json;\nelse if (tikaResp.json && typeof tikaResp.json.data === 'string') rawText = tikaResp.json.data;\nelse if (typeof tikaResp.json === 'object' && tikaResp.json !== null) {\n  rawText = tikaResp.json.text || JSON.stringify(tikaResp.json);\n}\n\nconst textLength = rawText.trim().length;\nconst needsOcr = textLength < 100;\n\nconsole.log('PDF text-only: ' + textLength + ' chars | needsOcr=' + needsOcr);\n\nreturn [{\n  json: {\n    ...urlData,\n    text_only_length: textLength,\n    text_only_text: rawText,\n    needs_ocr: needsOcr\n  }\n}];\n"
+      },
+      "id": "e607657b-18d3-48c2-a411-2844aba1cd85",
+      "name": "Check PDF text vs scan",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -7696,
+        5936
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ocr-cond",
+              "leftValue": "={{ $json.needs_ocr }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "0f5c9d37-7257-429a-adf7-e6f2df0a9aa1",
+      "name": "IF needs OCR",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -7472,
+        5936
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "http://tika:9998/tika",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "text/plain"
+            },
+            {
+              "name": "X-Tika-OCRLanguage",
+              "value": "tha+eng"
+            },
+            {
+              "name": "X-Tika-PDFOcrStrategy",
+              "value": "ocr_only"
+            },
+            {
+              "name": "X-Tika-PDFextractInlineImages",
+              "value": "true"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "data",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 300000
+        }
+      },
+      "id": "78866c04-e4d3-4d89-b3fa-f9485b283ed1",
+      "name": "Tika PDF OCR",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -7248,
+        5840
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "http://tika:9998/tika",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "text/plain"
+            },
+            {
+              "name": "X-Tika-OCRLanguage",
+              "value": "tha+eng"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "data",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 180000
+        }
+      },
+      "id": "7d841d84-1aab-4579-83fd-8760fdb10b54",
+      "name": "Tika Image OCR",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -7904,
+        6176
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "http://tika:9998/tika",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "text/plain"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "data",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 120000
+        }
+      },
+      "id": "1c4b31c6-2853-42b2-a7eb-736a178a387f",
+      "name": "Tika Excel",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -7904,
+        6336
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "http://tika:9998/tika",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "text/plain"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "data",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 120000
+        }
+      },
+      "id": "70d3f2f4-d8c7-4a73-8022-a14092d36eaf",
+      "name": "Tika Word",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -7904,
+        6496
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "http://tika:9998/tika",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "text/plain"
+            },
+            {
+              "name": "X-Tika-OCRLanguage",
+              "value": "tha+eng"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "data",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 120000
+        }
+      },
+      "id": "a571561d-8253-4b52-a461-a8eda0589577",
+      "name": "Tika Other",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -7904,
+        6656
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const urlData = $('Detect Document Type').item.json;\nconst input = $input.first();\nconst inputJson = input.json || {};\n\nlet rawText = '';\nlet extractMethod = 'unknown';\nlet finalDocType = inputJson.doc_type || urlData.doc_type;\n\n// Case 1: HTML pass-through (already has raw_text + extract_method set)\nif (typeof inputJson.raw_text === 'string' && inputJson.extract_method) {\n  rawText = inputJson.raw_text;\n  extractMethod = inputJson.extract_method;\n}\n// Case 2: PDF text-only check (already extracted, no OCR needed)\nelse if (typeof inputJson.text_only_text === 'string' && !inputJson.needs_ocr) {\n  rawText = inputJson.text_only_text;\n  extractMethod = 'pdf-text';\n}\n// Case 3: Tika text response\nelse if (typeof input.json === 'string') {\n  rawText = input.json;\n  if (finalDocType === 'image') extractMethod = 'image-ocr';\n  else if (finalDocType === 'pdf') extractMethod = 'pdf-ocr';\n  else extractMethod = 'tika-' + finalDocType;\n}\nelse if (input.json && typeof input.json.data === 'string') {\n  rawText = input.json.data;\n  extractMethod = 'tika-binary';\n}\nelse {\n  rawText = String(input.json || '');\n  extractMethod = 'fallback';\n}\n\nconsole.log('Merge: doc_type=' + finalDocType + ' method=' + extractMethod + ' length=' + rawText.length);\n\n// Use refetched data (has updated doc_type, viewer_type, etc.)\nconst finalData = inputJson.refetched ? inputJson : urlData;\n\nreturn [{\n  json: {\n    ...finalData,\n    doc_type: finalDocType,\n    raw_text: rawText,\n    raw_text_length: rawText.length,\n    extract_method: extractMethod\n  }\n}];\n"
+      },
+      "id": "2b130d83-3c50-4450-b86a-fd22cb22300f",
+      "name": "Merge Extracted Text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -6592,
+        6064
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\nconst rawText = data.raw_text || '';\nconst docType = data.doc_type || 'html';\n\nfunction commonClean(text) {\n  let t = String(text || '');\n  t = t.replace(/\\[image:[^\\]]*\\]/gi, ' ').replace(/\\[image\\]/gi, ' ');\n  t = t.replace(/<\\/?[a-zA-Z][^>]*>/g, ' ');\n  t = t.replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&lt;/gi, '<')\n       .replace(/&gt;/gi, '>').replace(/&quot;/gi, '\"').replace(/&#\\d+;/g, ' ').replace(/&[a-zA-Z]+;/g, ' ');\n  t = t.replace(/[\\u200B-\\u200F\\u202A-\\u202E\\u2060\\uFEFF]/g, '');\n  t = t.replace(/[\\x00-\\x08\\x0B-\\x0C\\x0E-\\x1F\\x7F]/g, ' ');\n  return t;\n}\n\nfunction cleanHtml(text) {\n  let t = commonClean(text);\n  const yruPatterns = [\n    /หน้าแรก[ \\t]*เกี่ยวกับเรา/gi, /คณะและหน่วยงาน/gi,\n    /ระบบสารสนเทศ/gi, /YRU[ \\t]*Plaza/gi,\n    /คลังปัญญาแห่งชายแดนใต้/gi,\n    /โทรศัพท์\\s*\\d{3}-?\\d+/gi, /โทรสาร\\s*[\\d\\s,-]+/gi,\n    /ติดต่อรับข้อมูล/gi, /ติดต่อเรา/gi,\n    /-\\s*\\d{4}\\s*:\\s*มหาวิทยาลัยราชภัฏยะลา/gi,\n    /กระทรวงการอุดมศึกษา/gi, /CHECO/gi, /TCAS/gi,\n    /ระบบบริการการศึกษา/gi, /YRU\\s*Desktop/gi\n  ];\n  for (const pat of yruPatterns) t = t.replace(pat, ' ');\n  t = t.replace(/https?:\\/\\/[^\\s]+/gi, ' ');\n  t = t.replace(/[\\w._%+-]+@[\\w.-]+\\.[A-Z|a-z]{2,}/g, ' ');\n  t = t.replace(/\\t/g, ' ').replace(/\\r/g, '');\n  t = t.replace(/\\n{3,}/g, '\\n\\n').replace(/[ \\u00A0]{2,}/g, ' ');\n  t = t.replace(/ +\\n/g, '\\n').replace(/\\n +/g, '\\n');\n  const menuKeywords = ['หน้าแรก','หน้าหลัก','เกี่ยวกับเรา','ประกาศ','ระเบียบ','ข้อบังคับ','คำสั่ง','โครงสร้างองค์กร','หลักสูตร','คู่มือ','สถิติ','ปรัชญา','วิสัยทัศน์','พันธกิจ','การเข้าศึกษา'];\n  const lines = t.split('\\n');\n  const cleanLines = lines.filter(line => {\n    const s = line.trim();\n    if (s.length === 0) return true;\n    if (s.length < 5) return false;\n    let kc = 0;\n    for (const kw of menuKeywords) if (s.indexOf(kw) >= 0) kc++;\n    if (kc >= 3) return false;\n    if (kc >= 2 && s.length < 100) return false;\n    return true;\n  });\n  return cleanLines.join('\\n').trim();\n}\n\nfunction cleanPdf(text) {\n  let t = commonClean(text);\n  t = t.replace(/\\bPage\\s+\\d+(\\s+of\\s+\\d+)?\\b/gi, ' ');\n  t = t.replace(/\\bหน้า\\s*\\d+(\\s*\\/\\s*\\d+)?\\b/g, ' ');\n  t = t.replace(/^\\s*\\d+\\s*\\/\\s*\\d+\\s*$/gm, ' ');\n  t = t.replace(/\\t/g, ' ').replace(/\\r/g, '');\n  t = t.replace(/\\n{3,}/g, '\\n\\n').replace(/[ \\u00A0]{2,}/g, ' ');\n  return t.trim();\n}\n\nlet cleanedText;\nif (docType === 'html') cleanedText = cleanHtml(rawText);\nelse if (docType === 'pdf' || docType === 'image') cleanedText = cleanPdf(rawText);\nelse {\n  cleanedText = commonClean(rawText)\n    .replace(/\\t/g, ' ').replace(/\\r/g, '')\n    .replace(/\\n{3,}/g, '\\n\\n').replace(/[ \\u00A0]{2,}/g, ' ').trim();\n}\n\nconst contentDensity = rawText.length > 0 ? cleanedText.length / rawText.length : 0;\nconsole.log('Clean (' + docType + '): raw=' + rawText.length + ' cleaned=' + cleanedText.length);\n\nfunction uuidv4() {\n  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {\n    const r = Math.random() * 16 | 0;\n    return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);\n  });\n}\n\nfunction chunkText(text, chunkSize, overlap) {\n  if (!text || text.length <= chunkSize) return text ? [text] : [];\n  const chunks = [];\n  const seps = ['\\n\\n', '\\n', '. ', ' '];\n  function rec(input, depth) {\n    if (input.length <= chunkSize) { chunks.push(input); return; }\n    if (depth >= seps.length) {\n      for (let i = 0; i < input.length; i += chunkSize - overlap)\n        chunks.push(input.substring(i, i + chunkSize));\n      return;\n    }\n    const parts = input.split(seps[depth]);\n    let buf = '';\n    for (const p of parts) {\n      const c = buf + (buf ? seps[depth] : '') + p;\n      if (c.length > chunkSize) {\n        if (buf) {\n          chunks.push(buf);\n          buf = (buf.length > overlap ? buf.slice(-overlap) : buf) + seps[depth] + p;\n        } else { rec(p, depth + 1); buf = ''; }\n      } else buf = c;\n    }\n    if (buf) chunks.push(buf);\n  }\n  rec(text, 0);\n  return chunks.filter(c => c && c.trim().length > 0);\n}\n\nlet chunkSize = 800, overlap = 100;\nif (docType === 'pdf' || docType === 'word' || docType === 'powerpoint') { chunkSize = 1000; overlap = 150; }\nelse if (docType === 'excel') { chunkSize = 500; overlap = 50; }\n\nconst rawChunks = chunkText(cleanedText, chunkSize, overlap);\n\nconst seen = new Set();\nconst chunks = [];\nfor (const c of rawChunks) {\n  const t = c.trim();\n  if (t.length < (docType === 'excel' ? 50 : 100)) continue;\n  if (t.split(/\\s+/).length < (docType === 'excel' ? 5 : 15)) continue;\n  const key = t.substring(0, 200).toLowerCase().replace(/\\s+/g, ' ');\n  if (seen.has(key)) continue;\n  seen.add(key);\n  chunks.push(t);\n}\n\nconst documentId = data.existing_doc_id || uuidv4();\n\nlet minDensity = 0.15, minLength = 200;\nif (docType === 'pdf') { minDensity = 0.30; minLength = 100; }\nelse if (docType === 'word') { minDensity = 0.40; minLength = 100; }\nelse if (docType === 'excel') { minDensity = 0.30; minLength = 50; }\nelse if (docType === 'image') { minDensity = 0.10; minLength = 50; }\n\nconst isValid = cleanedText.length >= minLength && chunks.length > 0 && contentDensity >= minDensity;\nconsole.log('Validate (' + docType + '): valid=' + isValid + ' chunks=' + chunks.length);\n\nreturn [{\n  json: {\n    ...data,\n    cleaned_text: cleanedText,\n    text_length: cleanedText.length,\n    content_density: contentDensity,\n    chunks: chunks,\n    chunk_count: chunks.length,\n    document_id: documentId,\n    is_valid: isValid,\n    ingested_at: new Date().toISOString()\n  }\n}];\n"
+      },
+      "id": "317ff7a5-bee2-4cdb-8196-d2d681200630",
+      "name": "Clean Validate Chunk",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -6368,
+        6064
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "valid-cond",
+              "leftValue": "={{ $json.is_valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "80f48b2f-3487-49a6-8ff0-cb61242fe820",
+      "name": "IF valid",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -6144,
+        6064
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"anthropic/claude-3.5-sonnet\",\n  \"temperature\": 0.1,\n  \"max_tokens\": 4000,\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"คุณเป็น AI วิเคราะห์เอกสารของมหาวิทยาลัยราชภัฏยะลา (มรย.) สกัด metadata อย่างละเอียดเพื่อใช้ filter ตอน search ตอบเป็น JSON เท่านั้น (ไม่ใส่ markdown, ไม่ใส่ code fence) ตาม schema:\\n{\\n  title: string (หัวข้อชัดเจน 5-15 คำ),\\n  short_title: string (หัวข้อสั้น 2-5 คำ),\\n  category: one of [policy, procedure, manual, news, announcement, technical, legal, academic, financial, faculty_info, course, person, organization, other],\\n  subcategory: string,\\n  language: one of [th, en, mixed],\\n  summary: string (2-3 ประโยค),\\n  detailed_summary: string (5-10 ประโยค),\\n  keywords: array of 10-20 strings,\\n  topics: array of 3-7 strings,\\n  target_audience: array of strings,\\n  tags: array of 10-30 strings,\\n  related_units: array of strings,\\n  related_systems: array of strings,\\n  important_dates: array of {date, description},\\n  important_numbers: array of {number, unit, context},\\n  document_status: one of [active, draft, expired, superseded, unknown],\\n  effective_date: string,\\n  document_number: string,\\n  authority: string,\\n  quality: one of [excellent, good, fair, poor],\\n  should_index: boolean,\\n  reasoning: string,\\n  entities: array of {name, type, importance},\\n  relationships: array of {from, to, type, context}\\n}\\nกฎ: nav/menu→should_index=false, เนื้อหา→true, ไม่มีข้อมูลใส่ [] หรือ ''\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": {{ JSON.stringify($json.cleaned_text.substring(0, 12000)) }}\n    }\n  ],\n  \"response_format\": { \"type\": \"json_object\" }\n}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          },
+          "timeout": 90000
+        }
+      },
+      "id": "2b0ddefc-7066-4fc9-90fa-be95518032a0",
+      "name": "AI Classify Rich Metadata",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -5936,
+        5936
+      ],
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "dIbwmhprgiIa1XAY",
+          "name": "Bearer Auth account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\nconst chunks = data.chunks || [];\nconst TEI_URL = 'http://embedding-server:80/embed';\n\nif (chunks.length === 0) throw new Error('No chunks');\n\n// Embed\nconst embeddings = [], chunkTexts = [], errors = [];\nfor (let i = 0; i < chunks.length; i++) {\n  try {\n    const resp = await this.helpers.httpRequest({\n      method: 'POST', url: TEI_URL,\n      headers: { 'Content-Type': 'application/json' },\n      body: { inputs: chunks[i], normalize: true },\n      json: true, timeout: 30000\n    });\n    if (Array.isArray(resp) && Array.isArray(resp[0])) {\n      embeddings.push(resp[0]);\n      chunkTexts.push(chunks[i]);\n    } else errors.push('Chunk ' + i);\n  } catch (err) { errors.push('Chunk ' + i + ': ' + err.message); }\n}\nif (embeddings.length === 0) throw new Error('No embeddings: ' + errors.slice(0, 3).join(' | '));\nconsole.log('Embed: ' + embeddings.length + '/' + chunks.length);\n\n// Chroma setup\nconst tenant = 'default_tenant', database = 'default_database', collection = 'org_docs';\nconst chromaToken = 'chroma_token_2026_rag_stack';\nconst headers = { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + chromaToken };\nconst baseUrl = 'http://chroma:8000/api/v2/tenants/' + tenant + '/databases/' + database;\n\nfor (const setup of [\n  { url: 'http://chroma:8000/api/v2/tenants', body: { name: tenant } },\n  { url: baseUrl + '/databases', body: { name: database } }\n]) {\n  try {\n    await this.helpers.httpRequest({ method: 'POST', url: setup.url, headers: headers, body: setup.body, json: true, timeout: 10000 });\n  } catch (e) { /* ignore */ }\n}\n\nlet collectionId;\ntry {\n  const ci = await this.helpers.httpRequest({ method: 'GET', url: baseUrl + '/collections/' + collection, headers: headers, json: true, timeout: 10000 });\n  collectionId = ci['id'];\n} catch (err) {\n  const nc = await this.helpers.httpRequest({ method: 'POST', url: baseUrl + '/collections', headers: headers, body: { name: collection }, json: true, timeout: 10000 });\n  collectionId = nc['id'];\n}\n\n// Delete old chunks (3-layer)\nconsole.log('Delete old chunks by URL: ' + data.url);\ntry {\n  const oldChunks = await this.helpers.httpRequest({\n    method: 'POST', url: baseUrl + '/collections/' + collectionId + '/get',\n    headers: headers, body: { where: { url: data.url }, include: [], limit: 1000 },\n    json: true, timeout: 30000\n  });\n  const oldCount = (oldChunks.ids || []).length;\n  console.log('Found ' + oldCount + ' old chunks');\n  if (oldCount > 0) {\n    await this.helpers.httpRequest({\n      method: 'POST', url: baseUrl + '/collections/' + collectionId + '/delete',\n      headers: headers, body: { where: { url: data.url } },\n      json: true, timeout: 30000\n    });\n    console.log('Deleted ' + oldCount + ' chunks by URL');\n  }\n} catch (e) { console.log('Delete URL error: ' + e.message); }\n\nif (data.existing_doc_id && data.existing_doc_id !== data.document_id) {\n  try {\n    await this.helpers.httpRequest({\n      method: 'POST', url: baseUrl + '/collections/' + collectionId + '/delete',\n      headers: headers, body: { where: { document_id: data.existing_doc_id } },\n      json: true, timeout: 30000\n    });\n  } catch (e) { /* ignore */ }\n}\n\ntry {\n  await this.helpers.httpRequest({\n    method: 'POST', url: baseUrl + '/collections/' + collectionId + '/delete',\n    headers: headers, body: { where: { document_id: data.document_id } },\n    json: true, timeout: 30000\n  });\n} catch (e) { /* ignore */ }\n\n// Build IDs + Metadata\nconst ids = chunkTexts.map((_, i) => data.document_id + '_chunk_' + i);\n\nfunction joinArr(arr, max) {\n  if (!Array.isArray(arr)) return '';\n  return arr.slice(0, max || 50).filter(x => x).join(' | ');\n}\nfunction joinObjArr(arr, fields) {\n  if (!Array.isArray(arr)) return '';\n  return arr.slice(0, 30).map(o => {\n    if (!o) return '';\n    return fields.map(f => o[f] || '').filter(x => x).join(':');\n  }).filter(x => x).join(' | ');\n}\n\nconst metadatas = chunkTexts.map((_, i) => ({\n  document_id: data.document_id,\n  chunk_index: i,\n  total_chunks: chunkTexts.length,\n  url: data.url,\n  domain: data.domain || '',\n  doc_type: data.doc_type || 'unknown',\n  extract_method: data.extract_method || 'unknown',\n  title: (data.title || '').substring(0, 500),\n  short_title: (data.short_title || '').substring(0, 200),\n  summary: (data.summary || '').substring(0, 1000),\n  category: data.category || 'other',\n  subcategory: data.subcategory || '',\n  language: data.language || 'unknown',\n  quality: data.quality || 'fair',\n  document_status: data.document_status || 'unknown',\n  document_number: (data.document_number || '').substring(0, 200),\n  authority: (data.authority || '').substring(0, 200),\n  effective_date: data.effective_date || '',\n  keywords: joinArr(data.keywords, 30),\n  topics: joinArr(data.topics, 10),\n  tags: joinArr(data.tags, 50),\n  target_audience: joinArr(data.target_audience, 10),\n  related_units: joinArr(data.related_units, 20),\n  related_systems: joinArr(data.related_systems, 20),\n  important_dates: joinObjArr(data.important_dates, ['date', 'description']),\n  important_numbers: joinObjArr(data.important_numbers, ['number', 'unit', 'context']),\n  ingested_at: data.ingested_at,\n  is_update: !data.is_new\n}));\n\n// Upsert\nconsole.log('Upserting ' + chunkTexts.length + ' chunks');\nawait this.helpers.httpRequest({\n  method: 'POST', url: baseUrl + '/collections/' + collectionId + '/upsert',\n  headers: headers,\n  body: { ids: ids, embeddings: embeddings, documents: chunkTexts, metadatas: metadatas },\n  json: true, timeout: 60000\n});\n\n// Verify\nlet verifyCount = 0;\ntry {\n  const verify = await this.helpers.httpRequest({\n    method: 'POST', url: baseUrl + '/collections/' + collectionId + '/get',\n    headers: headers, body: { where: { document_id: data.document_id }, include: [], limit: 1000 },\n    json: true, timeout: 30000\n  });\n  verifyCount = (verify.ids || []).length;\n  console.log('Verify: ' + verifyCount + ' chunks');\n} catch (e) { /* ignore */ }\n\nreturn [{\n  json: Object.assign({}, data, {\n    chunk_texts: chunkTexts,\n    chroma_inserted: chunkTexts.length,\n    chroma_verified_count: verifyCount,\n    chroma_collection_id: collectionId,\n    embedding_dim: embeddings[0].length\n  })\n}];\n"
+      },
+      "id": "774be70d-dde1-4e1e-ad77-27eb365a6456",
+      "name": "Embed Upsert Chroma",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -5264,
+        5824
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## D2 v9 — Smart URL Ingest (FINAL)\n\n**Features:**\n- 6 doc types: HTML, PDF, Image, Excel, Word, Other\n- HTML viewer detection (Google Drive/Docs/Dropbox)\n- **Google Drive 2-step bypass** — ⭐ NEW\n  - Detects virus warning page\n  - Auto re-download with confirm token\n- PDF smart OCR\n- Update existing chunks (URL-based)\n- Rich metadata (30+ fields)\n\n**Smart Download flow:**\n1. First fetch\n2. If HTML small file from GDrive → parse confirm token\n3. Re-fetch with confirm + uuid\n4. Forward binary to Tika",
+        "height": 320,
+        "width": 400,
+        "color": "#5B9BD5"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -10112,
+        5664
+      ],
+      "id": "0c7f4eac-5a86-467a-81aa-c88776a5fe81",
+      "name": "Sticky Note2"
+    },
+    {
+      "parameters": {
+        "formTitle": "Ingest Single URL (D2 v7)",
+        "formDescription": "ใส่ URL ที่ต้องการ ingest (รองรับ HTML, PDF, Image, Excel, Word, Google Drive viewer)",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "url",
+              "placeholder": "https://www.yru.ac.th/...",
+              "requiredField": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "91afbda0-840e-4a08-9098-a08feb4c3e50",
+      "name": "Form Trigger1",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        -10112,
+        6064
+      ],
+      "webhookId": "4d241ce8-0071-4d40-acf5-e214b02b7d16"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ========================================================\n// Check HTML Result — ตรวจว่าเป็น viewer (Google Drive/Docs/Dropbox)\n// ========================================================\nconst urlData = $('Detect Document Type').item.json;\nconst tikaResp = $input.first();\nconst url = (urlData.url || '').toLowerCase();\n\nlet rawText = '';\nif (typeof tikaResp.json === 'string') rawText = tikaResp.json;\nelse if (tikaResp.json && typeof tikaResp.json.data === 'string') rawText = tikaResp.json.data;\nelse if (typeof tikaResp.json === 'object' && tikaResp.json !== null) {\n  rawText = tikaResp.json.text || JSON.stringify(tikaResp.json);\n}\n\nconst textLength = rawText.trim().length;\n\nlet isViewer = false;\nlet viewerType = '';\nlet realFileUrl = '';\nlet realFileType = '';\n\n// Google Drive\nconst gdriveMatch = url.match(/drive\\.google\\.com\\/file\\/d\\/([a-zA-Z0-9_-]+)/);\nconst gdriveOpen = url.match(/drive\\.google\\.com\\/open\\?id=([a-zA-Z0-9_-]+)/);\nconst gdriveUc = url.match(/drive\\.google\\.com\\/uc\\?.*id=([a-zA-Z0-9_-]+)/);\n\nlet fileId = null;\nif (gdriveMatch) fileId = gdriveMatch[1];\nelse if (gdriveOpen) fileId = gdriveOpen[1];\nelse if (gdriveUc) fileId = gdriveUc[1];\n\nif (fileId) {\n  isViewer = true;\n  viewerType = 'google-drive';\n  realFileUrl = 'https://drive.google.com/uc?export=download&id=' + fileId;\n  console.log('Google Drive viewer detected. File ID: ' + fileId);\n}\nelse if (url.indexOf('docs.google.com/document') >= 0\n      || url.indexOf('docs.google.com/spreadsheets') >= 0\n      || url.indexOf('docs.google.com/presentation') >= 0) {\n  isViewer = true;\n  viewerType = 'google-docs';\n  const docMatch = url.match(/\\/(document|spreadsheets|presentation)\\/d\\/([a-zA-Z0-9_-]+)/);\n  if (docMatch) {\n    realFileUrl = 'https://docs.google.com/' + docMatch[1] + '/d/' + docMatch[2] + '/export?format=pdf';\n    realFileType = 'pdf';\n  }\n  console.log('Google Docs viewer detected: ' + viewerType);\n}\nelse if (url.indexOf('dropbox.com') >= 0 && url.indexOf('?dl=0') >= 0) {\n  isViewer = true;\n  viewerType = 'dropbox';\n  realFileUrl = url.replace('?dl=0', '?dl=1');\n  console.log('Dropbox viewer detected');\n}\nelse if (url.indexOf('onedrive.live.com') >= 0 || url.indexOf('1drv.ms') >= 0) {\n  isViewer = true;\n  viewerType = 'onedrive';\n  console.log('OneDrive viewer detected (no auto-handling)');\n}\n\n// Heuristic: low content + viewer keywords\nconst hasMinimalContent = textLength < 500;\nconst hasViewerKeywords = /\\b(google\\s*drive|onedrive|dropbox|preview|file viewer|loading\\.\\.\\.)\\b/i.test(rawText);\n\nif (!isViewer && hasMinimalContent && hasViewerKeywords) {\n  isViewer = true;\n  viewerType = 'unknown-viewer';\n  console.log('Possible viewer page (heuristic)');\n}\n\nconst shouldRefetch = isViewer && realFileUrl !== '';\nconst htmlOk = !shouldRefetch && textLength >= 100;\n\nconsole.log('Check HTML: textLength=' + textLength + ' | isViewer=' + isViewer + '(' + viewerType + ') | shouldRefetch=' + shouldRefetch);\n\nreturn [{\n  json: {\n    ...urlData,\n    html_text: rawText,\n    html_text_length: textLength,\n    is_viewer: isViewer,\n    viewer_type: viewerType,\n    real_file_url: realFileUrl,\n    real_file_type: realFileType,\n    should_refetch: shouldRefetch,\n    html_ok: htmlOk\n  }\n}];\n"
+      },
+      "id": "ee541e43-e394-417f-9cf2-4233d01d6389",
+      "name": "Check HTML Result1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -7696,
+        5680
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "viewer-cond",
+              "leftValue": "={{ $json.should_refetch }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "8d48adbb-5a0a-43a4-98c1-9e243dee92b2",
+      "name": "IF is viewer1",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -7472,
+        5680
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ====================================================================\n// Smart Download Real File — handles Google Drive 2-step (virus warning)\n// ====================================================================\nconst data = $input.first().json;\nconst url = data.real_file_url;\nconst viewerType = data.viewer_type;\n\n// ตรวจสอบว่ามี URL ส่งมาจริงหรือไม่\nif (!url) {\n  return [{ json: { ...data, doc_type: 'error', error_message: 'No URL provided' } }];\n}\n\nconsole.log('Downloading from: ' + url);\n\n// === Step 1: First attempt ===\nlet response;\ntry {\n  response = await this.helpers.httpRequest({\n    method: 'GET',\n    url: url,\n    returnFullResponse: true,\n    encoding: 'arraybuffer',\n    timeout: 90000,\n    followRedirect: true\n  });\n} catch (err) {\n  // 🚨 แก้ไขตรงนี้: ยกเลิกการ throw Error เพื่อไม่ให้ Flow พัง\n  // เปลี่ยนเป็นการส่งสถานะ Error กลับไปแทน\n  console.log('Download failed: ' + err.message);\n  return [{\n    json: {\n      ...data,\n      doc_type: 'error', // ระบุว่าเป็น error \n      error_message: 'Download failed: ' + err.message,\n      refetched: false\n    }\n  }];\n}\n\nlet buffer = Buffer.from(response.body);\nlet contentType = (response.headers['content-type'] || '').toLowerCase();\nlet bodyText = buffer.toString('utf8', 0, Math.min(buffer.length, 10000));\n\nconsole.log('Step 1: ' + buffer.length + ' bytes | content-type: ' + contentType);\n\n// === Step 2: Detect Google Drive virus warning page ===\nlet needsConfirm = false;\nlet confirmToken = '';\nlet downloadUuid = '';\n\nif (viewerType === 'google-drive' && contentType.indexOf('html') >= 0 && buffer.length < 100000) {\n  // Look for Google Drive virus scan warning\n  const uuidMatch = bodyText.match(/name=\\\"uuid\\\"\\s+value=\\\"([^\\\"]+)\\\"/);\n  if (uuidMatch) {\n    downloadUuid = uuidMatch[1];\n    needsConfirm = true;\n    console.log('Found uuid: ' + downloadUuid);\n  }\n  \n  const confirmMatch = bodyText.match(/confirm=([0-9A-Za-z_-]+)/);\n  if (confirmMatch) {\n    confirmToken = confirmMatch[1];\n    needsConfirm = true;\n    console.log('Found confirm token: ' + confirmToken);\n  }\n  \n  const formActionMatch = bodyText.match(/action=\\\"(https:\\/\\/[^\\\"]+)\\\"/);\n  let formAction = formActionMatch ? formActionMatch[1].replace(/&amp;/g, '&') : '';\n  \n  // === Step 3: Re-download with confirm ===\n  if (needsConfirm) {\n    let confirmUrl = url;\n    \n    if (formAction) {\n      const params = [];\n      const hiddenInputs = bodyText.matchAll(/<input[^>]*type=\\\"hidden\\\"[^>]*name=\\\"([^\\\"]+)\\\"[^>]*value=\\\"([^\\\"]+)\\\"/g);\n      for (const m of hiddenInputs) {\n        params.push(encodeURIComponent(m[1]) + '=' + encodeURIComponent(m[2]));\n      }\n      if (params.length > 0) {\n        confirmUrl = formAction + (formAction.indexOf('?') >= 0 ? '&' : '?') + params.join('&');\n      }\n    } else if (confirmToken) {\n      confirmUrl = url + (url.indexOf('?') >= 0 ? '&' : '?') + 'confirm=' + confirmToken;\n    }\n    \n    console.log('Step 3: Re-download with confirm: ' + confirmUrl.substring(0, 200));\n    \n    try {\n      response = await this.helpers.httpRequest({\n        method: 'GET',\n        url: confirmUrl,\n        returnFullResponse: true,\n        encoding: 'arraybuffer',\n        timeout: 120000,\n        followRedirect: true,\n        headers: {\n          'User-Agent': 'Mozilla/5.0 (compatible; n8n-rag-bot/1.0)'\n        }\n      });\n      buffer = Buffer.from(response.body);\n      contentType = (response.headers['content-type'] || '').toLowerCase();\n      console.log('Step 3 result: ' + buffer.length + ' bytes | content-type: ' + contentType);\n    } catch (err) {\n      console.log('Confirm re-download failed: ' + err.message);\n    }\n  }\n}\n\n// === Step 4: Detect final type ===\nlet detectedType = data.real_file_type || 'unknown';\nif (detectedType === 'unknown' || !detectedType) {\n  if (contentType.indexOf('pdf') >= 0) detectedType = 'pdf';\n  else if (contentType.indexOf('msword') >= 0 || contentType.indexOf('wordprocessingml') >= 0) detectedType = 'word';\n  else if (contentType.indexOf('excel') >= 0 || contentType.indexOf('spreadsheetml') >= 0) detectedType = 'excel';\n  else if (contentType.indexOf('powerpoint') >= 0 || contentType.indexOf('presentationml') >= 0) detectedType = 'powerpoint';\n  else if (contentType.indexOf('image/') >= 0) detectedType = 'image';\n  else if (contentType.indexOf('html') >= 0) detectedType = 'html';\n  else detectedType = 'other';\n}\n\n// === Step 5: Get filename from content-disposition ===\nlet fileName = 'downloaded';\nconst contentDisp = response.headers['content-disposition'] || '';\nconst fnMatch = contentDisp.match(/filename(?:\\*?=(?:UTF-8'')?)\\\"?([^\\\";]+)/i);\nif (fnMatch) fileName = decodeURIComponent(fnMatch[1].replace(/\\\"/g, ''));\n\nconsole.log('Final: type=' + detectedType + ' | filename=' + fileName + ' | size=' + buffer.length);\n\n// === Step 6: Build binary item for downstream Tika ===\nreturn [{\n  json: {\n    ...data,\n    refetched_content_type: contentType,\n    refetched_size: buffer.length,\n    refetched_filename: fileName,\n    needs_confirm: needsConfirm,\n    confirm_token: confirmToken,\n    download_uuid: downloadUuid,\n    doc_type: detectedType,\n    refetched: true\n  },\n  binary: {\n    data: await this.helpers.prepareBinaryData(buffer, fileName, contentType)\n  }\n}];"
+      },
+      "id": "d3b2c635-61c2-4edb-87b6-0acb87be0300",
+      "name": "Download Real File1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -7248,
+        5552
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "rf-pdf",
+                    "leftValue": "={{ $json.doc_type }}",
+                    "rightValue": "pdf",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "pdf"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "rf-image",
+                    "leftValue": "={{ $json.doc_type }}",
+                    "rightValue": "image",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "image"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "rf-excel",
+                    "leftValue": "={{ $json.doc_type }}",
+                    "rightValue": "excel",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "excel"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "rf-word",
+                    "leftValue": "={{ $json.doc_type }}",
+                    "rightValue": "word",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "word"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "25c0bd04-60f4-4395-b7e6-bdac0a76c6e0",
+      "name": "Route Real File1",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        -6816,
+        5552
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// HTML extract success — pass through to Merge\nconst data = $input.first().json;\nreturn [{\n  json: {\n    ...data,\n    raw_text: data.html_text || '',\n    raw_text_length: data.html_text_length || 0,\n    extract_method: 'tika-html'\n  }\n}];\n"
+      },
+      "id": "b2f19292-1f36-4267-9325-b635ba3381d9",
+      "name": "HTML OK Pass-through1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -7248,
+        5792
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const validated = $('Clean Validate Chunk').item.json;\nconst aiResp = $input.first().json;\n\nlet extracted = {}, aiSuccess = false, aiError = '';\n\ntry {\n  if (aiResp.error) {\n    aiError = 'AI HTTP error: ' + JSON.stringify(aiResp.error).substring(0, 200);\n  } else {\n    const content = aiResp.choices && aiResp.choices[0] && aiResp.choices[0].message && aiResp.choices[0].message.content;\n    if (content) {\n      const cleaned = content.replace(/^```json\\s*|^```\\s*|\\s*```$/gm, '').trim();\n      extracted = JSON.parse(cleaned);\n      aiSuccess = true;\n    } else aiError = 'No content';\n  }\n} catch (err) { aiError = 'Parse error: ' + err.message; }\n\nconsole.log('AI: success=' + aiSuccess + (aiError ? ' err=' + aiError : ''));\n\nlet shouldIndex = aiSuccess && extracted.should_index === true;\nif (extracted.quality === 'poor') shouldIndex = false;\n\nfunction toArr(v) { return Array.isArray(v) ? v : []; }\nfunction toStr(v) { return typeof v === 'string' ? v : ''; }\n\nreturn [{\n  json: {\n    ...validated,\n    title: toStr(extracted.title) || 'Untitled',\n    short_title: toStr(extracted.short_title) || toStr(extracted.title) || 'Untitled',\n    category: toStr(extracted.category) || 'other',\n    subcategory: toStr(extracted.subcategory),\n    language: toStr(extracted.language) || 'unknown',\n    summary: toStr(extracted.summary),\n    detailed_summary: toStr(extracted.detailed_summary),\n    keywords: toArr(extracted.keywords),\n    topics: toArr(extracted.topics),\n    target_audience: toArr(extracted.target_audience),\n    tags: toArr(extracted.tags),\n    related_units: toArr(extracted.related_units),\n    related_systems: toArr(extracted.related_systems),\n    important_dates: toArr(extracted.important_dates),\n    important_numbers: toArr(extracted.important_numbers),\n    document_status: toStr(extracted.document_status) || 'unknown',\n    effective_date: toStr(extracted.effective_date),\n    document_number: toStr(extracted.document_number),\n    authority: toStr(extracted.authority),\n    quality: toStr(extracted.quality) || (aiSuccess ? 'fair' : 'poor'),\n    reasoning: toStr(extracted.reasoning),\n    should_index: shouldIndex,\n    ai_success: aiSuccess,\n    ai_error: aiError,\n    entities: toArr(extracted.entities),\n    relationships: toArr(extracted.relationships)\n  }\n}];\n"
+      },
+      "id": "369530eb-6ec6-4aca-9bba-b59a55de7d86",
+      "name": "Parse AI Response1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -5712,
+        5936
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "si-cond",
+              "leftValue": "={{ $json.should_index }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "d2d52d96-7a97-4719-af49-a1d57c3949c1",
+      "name": "IF should_index1",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -5488,
+        5936
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\n\nconst entities = (data.entities || []).filter(e => e && e.name && e.type).map(e => ({\n  name: String(e.name).substring(0, 200),\n  type: String(e.type).substring(0, 50),\n  importance: e.importance || 'mentioned'\n}));\n\nconst relationships = (data.relationships || [])\n  .filter(r => r && r.from && r.to && r.type)\n  .map(r => {\n    const findType = (name) => {\n      const e = entities.find(en => en.name === name);\n      return e ? e.type : 'Other';\n    };\n    return {\n      from_name: String(r.from).substring(0, 200),\n      from_type: findType(r.from),\n      to_name: String(r.to).substring(0, 200),\n      to_type: findType(r.to),\n      type: String(r.type).substring(0, 50),\n      context: String(r.context || '').substring(0, 500)\n    };\n  });\n\nconst tagsList = (data.tags || []).filter(t => t).slice(0, 50);\nconst topicsList = (data.topics || []).filter(t => t).slice(0, 10);\n\nconst cypherBody = {\n  statements: [\n    {\n      statement: 'MERGE (d:Document {document_id: $doc_id}) SET d.url=$url, d.title=$title, d.short_title=$short_title, d.category=$category, d.subcategory=$subcategory, d.summary=$summary, d.language=$language, d.document_number=$doc_num, d.authority=$authority, d.tags=$tags, d.topics=$topics, d.quality=$quality, d.document_status=$status, d.ingested_at=datetime() WITH d UNWIND $entities AS ent MERGE (e:Entity {key: toLower(ent.type) + \\':\\' + toLower(ent.name)}) ON CREATE SET e.name=ent.name, e.type=ent.type SET e.importance=ent.importance MERGE (d)-[r:CONTAINS]->(e) SET r.importance=ent.importance',\n      parameters: {\n        doc_id: data.document_id, url: data.url,\n        title: data.title || '', short_title: data.short_title || '',\n        category: data.category || 'other', subcategory: data.subcategory || '',\n        summary: data.summary || '', language: data.language || 'unknown',\n        doc_num: data.document_number || '', authority: data.authority || '',\n        tags: tagsList, topics: topicsList,\n        quality: data.quality || 'fair', status: data.document_status || 'unknown',\n        entities: entities\n      }\n    },\n    {\n      statement: 'UNWIND $rels AS r MATCH (a:Entity {key: toLower(r.from_type) + \\':\\' + toLower(r.from_name)}) MATCH (b:Entity {key: toLower(r.to_type) + \\':\\' + toLower(r.to_name)}) MERGE (a)-[rel:RELATED_TO {type: r.type}]->(b) SET rel.source_doc=$doc_id, rel.context=r.context',\n      parameters: { doc_id: data.document_id, rels: relationships }\n    }\n  ]\n};\n\nreturn [{\n  json: { ...data, cypher_body: JSON.stringify(cypherBody),\n          entity_count: entities.length, relationship_count: relationships.length }\n}];\n"
+      },
+      "id": "e2760a13-cf14-4462-8b43-54096959fdb6",
+      "name": "Prepare Neo4j Payload1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -5056,
+        5824
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://neo4j:7474/db/neo4j/tx/commit",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.cypher_body }}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "id": "b5a9101f-20e3-43af-9461-e00b811f7909",
+      "name": "Neo4j Insert Graph1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -4832,
+        5824
+      ],
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "PMeSjVsDMzFXBuie",
+          "name": "Unnamed credential"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $('Prepare Neo4j Payload1').item.json;\n\nconst payload = {\n  crawled_url_id: data.crawled_url_id,\n  document_id: data.document_id,\n  content_type: data.content_type || '',\n  title: (data.title || 'Untitled').substring(0, 500),\n  category: data.category || 'other',\n  summary: (data.summary || '').substring(0, 2000),\n  language: data.language || 'unknown',\n  quality: data.quality || 'fair',\n  keywords: (data.keywords || []).filter(k => k).slice(0, 30),\n  metadata: {\n    short_title: data.short_title,\n    subcategory: data.subcategory,\n    detailed_summary: data.detailed_summary,\n    document_number: data.document_number,\n    authority: data.authority,\n    document_status: data.document_status,\n    effective_date: data.effective_date,\n    doc_type: data.doc_type,\n    viewer_type: data.viewer_type,\n    refetched: data.refetched,\n    topics: data.topics || [],\n    tags: data.tags || [],\n    target_audience: data.target_audience || [],\n    related_units: data.related_units || [],\n    related_systems: data.related_systems || [],\n    important_dates: data.important_dates || [],\n    important_numbers: data.important_numbers || [],\n    entities: data.entities || [],\n    relationships: data.relationships || [],\n    entity_count: data.entity_count,\n    relationship_count: data.relationship_count,\n    chunk_count: data.chunk_count,\n    chroma_inserted: data.chroma_inserted,\n    chroma_verified_count: data.chroma_verified_count,\n    extract_method: data.extract_method,\n    raw_text_length: data.raw_text_length,\n    cleaned_text_length: data.text_length,\n    content_density: data.content_density,\n    embedding_dim: data.embedding_dim,\n    reasoning: data.reasoning,\n    is_update: !data.is_new,\n    previous_doc_id: data.existing_doc_id\n  }\n};\n\nreturn [{ json: { payload: JSON.stringify(payload) } }];\n"
+      },
+      "id": "70e2d6c8-8c39-4159-a471-5eb23a4b76da",
+      "name": "Prepare Mark Processed1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -4608,
+        5824
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE crawled_urls SET\n  status='processed',\n  document_id=x.document_id::uuid,\n  content_type=x.content_type,\n  title=x.title,\n  category=x.category,\n  summary=x.summary,\n  language=x.language,\n  quality=x.quality,\n  keywords=x.keywords,\n  metadata=x.metadata,\n  chunk_count=COALESCE((x.metadata->>'chunk_count')::int, 0),\n  processed_at=NOW(),\n  updated_at=NOW(),\n  error_message=NULL\nFROM jsonb_to_record($1::jsonb) AS x(\n  crawled_url_id int, document_id text, content_type text,\n  title text, category text, summary text, language text,\n  quality text, keywords text[], metadata jsonb\n)\nWHERE crawled_urls.id = x.crawled_url_id\nRETURNING crawled_urls.id, crawled_urls.url, crawled_urls.title",
+        "options": {
+          "queryReplacement": "={{ $json.payload }}"
+        }
+      },
+      "id": "7e0e7a98-890f-4e51-9221-a041f9e8ab77",
+      "name": "Mark Processed1",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        -4384,
+        5824
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "McuvVscXKEMKa38I",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE crawled_urls SET status='skipped', error_message='low quality / nav-only / AI classify fail', processed_at=NOW(), updated_at=NOW() WHERE id=$1",
+        "options": {
+          "queryReplacement": "={{ $('Combine URL Data').item.json.crawled_url_id }}"
+        }
+      },
+      "id": "6cf34696-ad17-4477-a8a0-40d2d0827640",
+      "name": "Mark Skipped1",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        -5264,
+        6176
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "McuvVscXKEMKa38I",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE crawled_urls SET status='failed', error_message='extract failed or text too short', processed_at=NOW(), updated_at=NOW() WHERE id=$1",
+        "options": {
+          "queryReplacement": "={{ $('Combine URL Data').item.json.crawled_url_id }}"
+        }
+      },
+      "id": "ed9db6cd-122d-4f2d-a087-58772677398c",
+      "name": "Mark Failed2",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        -5936,
+        6176
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "McuvVscXKEMKa38I",
+          "name": "Postgres account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Normalize URL": {
+      "main": [
+        [
+          {
+            "node": "Check Existing URL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Existing URL": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Existing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Existing": {
+      "main": [
+        [
+          {
+            "node": "Upsert URL Get ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert URL Get ID": {
+      "main": [
+        [
+          {
+            "node": "Combine URL Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Combine URL Data": {
+      "main": [
+        [
+          {
+            "node": "HEAD Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HEAD Request": {
+      "main": [
+        [
+          {
+            "node": "Detect Document Type",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Detect Document Type": {
+      "main": [
+        [
+          {
+            "node": "Download File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download File": {
+      "main": [
+        [
+          {
+            "node": "Route by Type",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by Type": {
+      "main": [
+        [
+          {
+            "node": "Tika HTML",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tika PDF text-only",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tika Image OCR",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tika Excel",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tika Word",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tika HTML": {
+      "main": [
+        [
+          {
+            "node": "Check HTML Result1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tika PDF text-only": {
+      "main": [
+        [
+          {
+            "node": "Check PDF text vs scan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check PDF text vs scan": {
+      "main": [
+        [
+          {
+            "node": "IF needs OCR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF needs OCR": {
+      "main": [
+        [
+          {
+            "node": "Tika PDF OCR",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Merge Extracted Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tika PDF OCR": {
+      "main": [
+        [
+          {
+            "node": "Merge Extracted Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tika Image OCR": {
+      "main": [
+        [
+          {
+            "node": "Merge Extracted Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tika Excel": {
+      "main": [
+        [
+          {
+            "node": "Merge Extracted Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tika Word": {
+      "main": [
+        [
+          {
+            "node": "Merge Extracted Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tika Other": {
+      "main": [
+        [
+          {
+            "node": "Merge Extracted Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Extracted Text": {
+      "main": [
+        [
+          {
+            "node": "Clean Validate Chunk",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clean Validate Chunk": {
+      "main": [
+        [
+          {
+            "node": "IF valid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF valid": {
+      "main": [
+        [
+          {
+            "node": "AI Classify Rich Metadata",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Failed2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Classify Rich Metadata": {
+      "main": [
+        [
+          {
+            "node": "Parse AI Response1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embed Upsert Chroma": {
+      "main": [
+        [
+          {
+            "node": "Prepare Neo4j Payload1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Form Trigger1": {
+      "main": [
+        [
+          {
+            "node": "Normalize URL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check HTML Result1": {
+      "main": [
+        [
+          {
+            "node": "IF is viewer1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF is viewer1": {
+      "main": [
+        [
+          {
+            "node": "Download Real File1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "HTML OK Pass-through1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download Real File1": {
+      "main": [
+        [
+          {
+            "node": "Route Real File1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Real File1": {
+      "main": [
+        [
+          {
+            "node": "Tika PDF text-only",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tika Image OCR",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tika Excel",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tika Word",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTML OK Pass-through1": {
+      "main": [
+        [
+          {
+            "node": "Merge Extracted Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse AI Response1": {
+      "main": [
+        [
+          {
+            "node": "IF should_index1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF should_index1": {
+      "main": [
+        [
+          {
+            "node": "Embed Upsert Chroma",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Skipped1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Neo4j Payload1": {
+      "main": [
+        [
+          {
+            "node": "Neo4j Insert Graph1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Neo4j Insert Graph1": {
+      "main": [
+        [
+          {
+            "node": "Prepare Mark Processed1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Mark Processed1": {
+      "main": [
+        [
+          {
+            "node": "Mark Processed1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "dde7d52d4552ba56b69ff1c92f391bc519b682f1885892b4feb08fd5cb9d20f3"
+  }
+}
