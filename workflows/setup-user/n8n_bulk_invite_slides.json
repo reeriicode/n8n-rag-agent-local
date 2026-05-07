@@ -1,0 +1,137 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "jsCode": "// Build array of user objects for n8n API\n// - Trims and lowercases emails\n// - Removes invalid or duplicate emails\n// - Sets default role to 'global:member' (regular user)\n//   Change to 'global:admin' if you want admin users\n\nconst seen = new Set();\nconst users = [];\nconst skipped = [];\n\nfor (const item of $input.all()) {\n  const rawEmail = item.json.email;\n  const email = String(rawEmail || '').trim().toLowerCase();\n  \n  if (!email || !email.includes('@')) {\n    skipped.push({ row: item.json, reason: 'invalid email' });\n    continue;\n  }\n  if (seen.has(email)) {\n    skipped.push({ row: item.json, reason: 'duplicate' });\n    continue;\n  }\n  \n  seen.add(email);\n  users.push({\n    email: email,\n    role: 'global:member'\n  });\n}\n\nreturn [{\n  json: {\n    users: users,\n    count: users.length,\n    skipped: skipped\n  }\n}];"
+      },
+      "id": "bcd7ef87-bf3b-4d02-8cde-3b7a88f1468d",
+      "name": "Format User List",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1104,
+        896
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:5678/api/v1/users",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.users) }}",
+        "options": {}
+      },
+      "id": "de6b87ff-fa91-4c50-928e-c5c3f2677b6e",
+      "name": "Invite Users via n8n API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1328,
+        896
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "HKdn2pHRBnaO45kc",
+          "name": "Header Auth account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "https://docs.google.com/spreadsheets/d/1KpiQFaXiZeyaV7g1SDzk7-Ls5E_mf1rDUdKfXX9z0dQ/edit?gid=0#gid=0",
+          "__regex": "https:\\/\\/(?:drive|docs)\\.google\\.com(?:\\/.*|)\\/d\\/([0-9a-zA-Z\\-_]+)(?:\\/.*|)"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "https://docs.google.com/spreadsheets/d/1KpiQFaXiZeyaV7g1SDzk7-Ls5E_mf1rDUdKfXX9z0dQ/edit?gid=0#gid=0",
+          "mode": "url"
+        },
+        "options": {}
+      },
+      "id": "b172634f-c64a-4bc3-a118-191ce5fa575e",
+      "name": "Read Google Sheet3",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [
+        880,
+        896
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "QvGAE7qVgyz0GL2r",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "4edc7b18-2371-46c5-aaf5-e67c0b100dea",
+      "name": "When clicking Test workflow",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        592,
+        912
+      ]
+    }
+  ],
+  "connections": {
+    "Format User List": {
+      "main": [
+        [
+          {
+            "node": "Invite Users via n8n API",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Google Sheet3": {
+      "main": [
+        [
+          {
+            "node": "Format User List",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "When clicking Test workflow": {
+      "main": [
+        [
+          {
+            "node": "Read Google Sheet3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "dde7d52d4552ba56b69ff1c92f391bc519b682f1885892b4feb08fd5cb9d20f3"
+  }
+}
