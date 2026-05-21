@@ -1,0 +1,774 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "aggregate": "aggregateAllItemData",
+        "options": {}
+      },
+      "id": "36b47190-bf99-454c-9df2-96a9b4c2fb61",
+      "name": "รวมผลทุก chunk",
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1,
+      "position": [
+        3088,
+        6624
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ingest-yru-docs",
+        "responseMode": "responseNode",
+        "options": {
+          "binaryPropertyName": "data",
+          "rawBody": false
+        }
+      },
+      "id": "db3c8aca-dd72-4e32-aaf5-75265527c78a",
+      "name": "Webhook (รับไฟล์)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1.1,
+      "position": [
+        1264,
+        6592
+      ],
+      "webhookId": "c79f4d73-00a3-46f3-85d7-d30876ebd07d"
+    },
+    {
+      "parameters": {
+        "jsCode": "// === ทำชื่อไฟล์ปลอดภัย ===\nconst item = $input.item;\nconst binaryKey = 'data0';\n\nif (!item.binary || !item.binary[binaryKey]) {\n  throw new Error(`ไม่พบ binary key '${binaryKey}'`);\n}\n\nconst original = item.binary[binaryKey];\nconst originalFileName = original.fileName || 'unknown.pdf';\nconst lastDot = originalFileName.lastIndexOf('.');\nconst ext = lastDot > 0 ? originalFileName.substring(lastDot + 1).toLowerCase() : 'pdf';\nconst isAsciiOnly = /^[\\x00-\\x7F]*$/.test(originalFileName);\nconst hasSpecialChars = /[\\s'\"\\\\\\/&?#%]/.test(originalFileName);\nconst needRename = !isAsciiOnly || hasSpecialChars;\n\nlet safeFileName;\nif (needRename) {\n  const timestamp = Date.now();\n  const random = Math.random().toString(36).substring(2, 10);\n  safeFileName = `doc_${timestamp}_${random}.${ext}`;\n} else {\n  safeFileName = originalFileName;\n}\n\nreturn {\n  json: {\n    original_filename: originalFileName,\n    safe_filename: safeFileName,\n    file_extension: ext,\n    was_renamed: needRename,\n    uploaded_at: new Date().toISOString()\n  },\n  binary: {\n    [binaryKey]: {\n      ...original,\n      fileName: safeFileName\n    }\n  }\n};"
+      },
+      "id": "97afd617-a6f8-4cbb-add5-65b425744ac3",
+      "name": "Sanitize Filename",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1488,
+        6592
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://10.20.41.229:5001/v1/convert/file",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "files",
+              "inputDataFieldName": "data0"
+            },
+            {
+              "name": "to_formats",
+              "value": "md"
+            },
+            {
+              "name": "image_export_mode",
+              "value": "placeholder"
+            },
+            {
+              "name": "do_ocr",
+              "value": "true"
+            },
+            {
+              "name": "ocr_engine",
+              "value": "easyocr"
+            },
+            {
+              "name": "ocr_lang",
+              "value": "th"
+            },
+            {
+              "name": "ocr_lang",
+              "value": "en"
+            },
+            {
+              "name": "pipeline",
+              "value": "standard"
+            },
+            {
+              "name": "table_mode",
+              "value": "accurate"
+            },
+            {
+              "name": "abort_on_error",
+              "value": "false"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 600000
+        }
+      },
+      "id": "0d96b72b-7832-4695-8384-f819cab7de49",
+      "name": "Docling (สกัดข้อความ)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        1744,
+        6416
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "text",
+              "name": "text",
+              "value": "={{ $json.document?.md_content || $json.document?.text_content || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "status",
+              "name": "doc_status",
+              "value": "={{ $json.status }}",
+              "type": "string"
+            },
+            {
+              "id": "original",
+              "name": "original_filename",
+              "value": "={{ $('Sanitize Filename').item.json.original_filename }}",
+              "type": "string"
+            },
+            {
+              "id": "safe",
+              "name": "safe_filename",
+              "value": "={{ $('Sanitize Filename').item.json.safe_filename }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "83d14493-cfa5-4353-9ea3-3d9d67ebf388",
+      "name": "Normalize Text",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1936,
+        6592
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.text }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              },
+              "id": "check-text"
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "81cd701a-2069-4d41-ba10-1262ccce2535",
+      "name": "มีข้อความไหม?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2160,
+        6592
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=คุณคือผู้เชี่ยวชาญด้านการจัดทำดัชนีเอกสารของมหาวิทยาลัยราชภัฏยะลา (มรย./YRU)\n\nจงอ่านเอกสารต่อไปนี้แล้ววิเคราะห์ metadata อย่างละเอียด ตอบเป็น JSON เท่านั้น ห้ามมีข้อความนำหน้าหรือต่อท้าย\n\nเอกสาร:\n{{ $json.text.substring(0, 5000) }}\n\nรูปแบบ JSON ที่ต้องการ:\n{\n  \"doc_type\": \"ประเภทเอกสาร เลือกหนึ่งจาก: หลักสูตร | แผนยุทธศาสตร์ | แผนปฏิบัติราชการ | รายงาน SAR | รายงาน EdPEx | ระเบียบ/ประกาศ | นโยบาย | รายงานการประชุม | คู่มือ | งานวิจัย | สถิติ/ข้อมูล | อื่นๆ\",\n  \"department\": \"หน่วยงานหลักที่รับผิดชอบ\",\n  \"faculty\": \"คณะที่เกี่ยวข้อง เลือก: ครุศาสตร์ | มนุษยศาสตร์และสังคมศาสตร์ | วิทยาศาสตร์เทคโนโลยีและการเกษตร | วิทยาการจัดการ | สำนัก/ศูนย์ | ทั่วทั้งมหาวิทยาลัย | ไม่ระบุ\",\n  \"topic\": \"หัวข้อหลัก 1 ประโยค\",\n  \"doc_summary\": \"สรุปเอกสาร 3-4 ประโยค\",\n  \"academic_year\": \"ปีการศึกษา หรือ ไม่ระบุ\",\n  \"budget_year\": \"ปีงบประมาณ หรือ ไม่ระบุ\",\n  \"target_audience\": \"กลุ่มเป้าหมาย\",\n  \"keywords\": [\"คำสำคัญ1\", \"คำสำคัญ2\", \"คำสำคัญ3\", \"คำสำคัญ4\", \"คำสำคัญ5\"],\n  \"language\": \"ไทย หรือ อังกฤษ หรือ สองภาษา\"\n}"
+      },
+      "id": "13107753-39b4-47a7-a221-78fa8736810a",
+      "name": "AI: Document Metadata",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.4,
+      "position": [
+        2384,
+        6544
+      ]
+    },
+    {
+      "parameters": {
+        "model": "qwen2.5:7b",
+        "options": {
+          "temperature": 0.1,
+          "format": "json"
+        }
+      },
+      "id": "17b9fd09-8484-48f6-aaef-bcd54b02ffb5",
+      "name": "Ollama Chat (Doc Metadata)",
+      "type": "@n8n/n8n-nodes-langchain.lmOllama",
+      "typeVersion": 1,
+      "position": [
+        2384,
+        6768
+      ],
+      "credentials": {
+        "ollamaApi": {
+          "id": "DkhQhBUdKlhlVGuT",
+          "name": "Ollama account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// === แบ่งข้อความเป็น chunk + เตรียม metadata ระดับเอกสาร ===\nconst rawText = $('Normalize Text').item.json.text;\nconst originalFilename = $('Normalize Text').item.json.original_filename;\nconst safeFilename = $('Normalize Text').item.json.safe_filename;\n\nlet docMeta = {};\ntry {\n  const llmOut = $input.item.json.text || $input.item.json.output || $input.item.json.response || '{}';\n  docMeta = typeof llmOut === 'string' ? JSON.parse(llmOut) : llmOut;\n} catch (e) {\n  console.log('Parse doc metadata failed:', e.message);\n  docMeta = { doc_type: 'อื่นๆ', department: 'ไม่ระบุ', faculty: 'ไม่ระบุ', keywords: [] };\n}\n\nfunction splitText(text, size = 1200, overlap = 200) {\n  if (!text || text.length <= size) return [text || ''];\n  const separators = ['\\n\\n', '\\n', '. ', ' '];\n  \n  function split(t, sepIdx) {\n    if (t.length <= size) return [t];\n    if (sepIdx >= separators.length) {\n      const out = [];\n      const step = Math.max(1, size - overlap);\n      for (let i = 0; i < t.length; i += step) {\n        out.push(t.substring(i, i + size));\n      }\n      return out;\n    }\n    const sep = separators[sepIdx];\n    const parts = t.split(sep);\n    const chunks = [];\n    let current = '';\n    for (const p of parts) {\n      const joined = current ? current + sep + p : p;\n      if (joined.length > size && current) {\n        chunks.push(current);\n        current = p;\n      } else {\n        current = joined;\n      }\n    }\n    if (current) chunks.push(current);\n    const final = [];\n    for (const c of chunks) {\n      if (c.length > size) final.push(...split(c, sepIdx + 1));\n      else final.push(c);\n    }\n    return final;\n  }\n  \n  let chunks = split(text, 0);\n  if (overlap > 0 && chunks.length > 1) {\n    const out = [chunks[0]];\n    for (let i = 1; i < chunks.length; i++) {\n      const prev = chunks[i - 1];\n      const tail = prev.substring(Math.max(0, prev.length - overlap));\n      out.push(tail + chunks[i]);\n    }\n    chunks = out;\n  }\n  return chunks;\n}\n\nconst chunks = splitText(rawText, 1200, 200);\nconst docSummaryForContext = docMeta.doc_summary || rawText.substring(0, 1500);\n\nconsole.log(`✂️ แบ่งเอกสาร \"${originalFilename}\" → ${chunks.length} chunks`);\n\nreturn chunks.map((chunkText, idx) => ({\n  json: {\n    chunk_text: chunkText,\n    chunk_index: idx,\n    chunk_total: chunks.length,\n    doc_summary_for_context: docSummaryForContext,\n    original_filename: originalFilename,\n    safe_filename: safeFilename,\n    doc_meta: docMeta,\n    ingested_at: new Date().toISOString()\n  }\n}));"
+      },
+      "id": "15721e3f-df28-4432-8bc3-0c56815fd15c",
+      "name": "แบ่ง Chunk + Doc Metadata",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2608,
+        6544
+      ]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "7810f5bb-4b7c-45de-8183-77f7be027e97",
+      "name": "Loop Over Chunks1",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        2832,
+        6544
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=คุณคือผู้เชี่ยวชาญด้านการจัดทำดัชนีเอกสารของมหาวิทยาลัยราชภัฏยะลา (มรย.) งานของคุณคือสร้างบริบทสั้นๆ ที่ช่วยให้ระบบค้นคืนข้อมูล (RAG) ทำงานได้แม่นยำขึ้น\n\n=== บริบทของเอกสารทั้งฉบับ ===\nชื่อเอกสาร: {{ $json.original_filename }}\nประเภท: {{ $json.doc_meta.doc_type }}\nหน่วยงาน: {{ $json.doc_meta.department }}\nคณะ: {{ $json.doc_meta.faculty }}\nหัวข้อ: {{ $json.doc_meta.topic }}\n\nสรุปเอกสารโดยรวม:\n{{ $json.doc_summary_for_context }}\n\n=== ชิ้นข้อความ (chunk) ที่ {{ $json.chunk_index }}/{{ $json.chunk_total }} ===\n{{ $json.chunk_text }}\n\n=== คำสั่ง ===\nจงเขียนบริบทสั้นๆ 2-3 ประโยค เพื่อระบุว่าชิ้นข้อความนี้:\n1. พูดถึงเรื่องอะไรเฉพาะเจาะจง (สาระสำคัญใจความหลัก)\n2. อยู่ในส่วนใดของเอกสาร (เช่น บทนำ, การวิเคราะห์, ข้อเสนอแนะ, ผลการดำเนินงาน)\n3. เกี่ยวข้องกับเรื่องอะไรในบริบทมหาวิทยาลัย (หน่วยงานใด, นโยบายใด, กลุ่มเป้าหมายใด)\n\nเน้นคำสำคัญและชื่อเฉพาะที่ปรากฏใน chunk เพื่อช่วยการ search\n\nตอบเฉพาะบริบทเป็นภาษาไทย ห้ามใส่คำนำ คำลงท้าย"
+      },
+      "id": "45fc9fb9-602a-4b09-a201-58613b90f47e",
+      "name": "AI: Contextual Summary (ต่อ chunk)",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.4,
+      "position": [
+        3056,
+        6448
+      ]
+    },
+    {
+      "parameters": {
+        "model": "qwen2.5:7b",
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "308b3000-fb61-46bb-a5ac-b04d22207dcf",
+      "name": "Ollama Chat (Context)",
+      "type": "@n8n/n8n-nodes-langchain.lmOllama",
+      "typeVersion": 1,
+      "position": [
+        3104,
+        6800
+      ],
+      "credentials": {
+        "ollamaApi": {
+          "id": "DkhQhBUdKlhlVGuT",
+          "name": "Ollama account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// === รวม chunk + context + metadata (ใน loop body — 1 item ต่อรอบ) ===\nconst contextSummary = ($input.item.json.text || $input.item.json.output || '').trim();\n\n// ดึง chunk ปัจจุบันจาก Loop Over Chunks (จะตรงกับ iteration ปัจจุบันเสมอ)\nconst chunkData = $('Loop Over Chunks1').item.json;\n\nconst chunk = chunkData.chunk_text;\nconst chunkIdx = chunkData.chunk_index;\nconst chunkTotal = chunkData.chunk_total;\nconst docMeta = chunkData.doc_meta || {};\n\nconsole.log(`🔗 Loop iter — chunk #${chunkIdx}/${chunkTotal - 1} (${chunk.length} chars + context ${contextSummary.length} chars)`);\n\n// ⭐ ข้อความที่จะ embed = [บริบทจาก LLM] + [เนื้อ chunk ดิบ]\nconst enrichedText = contextSummary\n  ? `[บริบท]\\n${contextSummary}\\n\\n[เนื้อหา]\\n${chunk}`\n  : chunk;\n\nreturn {\n  json: {\n    text: enrichedText,\n    filename: chunkData.original_filename,\n    safe_filename: chunkData.safe_filename,\n    doc_type: docMeta.doc_type || 'อื่นๆ',\n    department: docMeta.department || 'ไม่ระบุ',\n    faculty: docMeta.faculty || 'ไม่ระบุ',\n    topic: docMeta.topic || '',\n    doc_summary: docMeta.doc_summary || '',\n    academic_year: docMeta.academic_year || 'ไม่ระบุ',\n    budget_year: docMeta.budget_year || 'ไม่ระบุ',\n    target_audience: docMeta.target_audience || 'ไม่ระบุ',\n    language: docMeta.language || 'ไทย',\n    keywords: Array.isArray(docMeta.keywords) ? docMeta.keywords : [],\n    keywords_string: Array.isArray(docMeta.keywords) ? docMeta.keywords.join(',') : '',\n    chunk_index: chunkIdx,\n    chunk_total: chunkTotal,\n    chunk_text: chunk,\n    chunk_context: contextSummary,\n    chunk_char_count: chunk.length,\n    ingested_at: chunkData.ingested_at\n  }\n};"
+      },
+      "id": "d34dea26-7425-4fac-b412-54fd2ebb4019",
+      "name": "รวม chunk + context + metadata",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3280,
+        6448
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "insert",
+        "qdrantCollection": {
+          "__rl": true,
+          "value": "yru_knowledge_base",
+          "mode": "list"
+        },
+        "options": {}
+      },
+      "id": "4a1ba895-a668-4636-b2b3-686eba136178",
+      "name": "Qdrant Insert",
+      "type": "@n8n/n8n-nodes-langchain.vectorStoreQdrant",
+      "typeVersion": 1,
+      "position": [
+        3504,
+        6448
+      ],
+      "credentials": {
+        "qdrantApi": {
+          "id": "8r6BLgOCW3Ope9DB",
+          "name": "Qdrant account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "model": "bge-m3"
+      },
+      "id": "2eb8798b-eca7-4104-920d-1f8e7b421400",
+      "name": "Embeddings bge-m2",
+      "type": "@n8n/n8n-nodes-langchain.embeddingsOllama",
+      "typeVersion": 1,
+      "position": [
+        3504,
+        6672
+      ],
+      "credentials": {
+        "ollamaApi": {
+          "id": "DkhQhBUdKlhlVGuT",
+          "name": "Ollama account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsonMode": "expressionData",
+        "jsonData": "={{ $json.text }}",
+        "options": {
+          "metadata": {
+            "metadataValues": [
+              {
+                "name": "filename",
+                "value": "={{ $json.filename }}"
+              },
+              {
+                "name": "doc_type",
+                "value": "={{ $json.doc_type }}"
+              },
+              {
+                "name": "department",
+                "value": "={{ $json.department }}"
+              },
+              {
+                "name": "faculty",
+                "value": "={{ $json.faculty }}"
+              },
+              {
+                "name": "topic",
+                "value": "={{ $json.topic }}"
+              },
+              {
+                "name": "academic_year",
+                "value": "={{ $json.academic_year }}"
+              },
+              {
+                "name": "budget_year",
+                "value": "={{ $json.budget_year }}"
+              },
+              {
+                "name": "target_audience",
+                "value": "={{ $json.target_audience }}"
+              },
+              {
+                "name": "language",
+                "value": "={{ $json.language }}"
+              },
+              {
+                "name": "keywords",
+                "value": "={{ $json.keywords_string }}"
+              },
+              {
+                "name": "chunk_index",
+                "value": "={{ $json.chunk_index }}"
+              },
+              {
+                "name": "chunk_total",
+                "value": "={{ $json.chunk_total }}"
+              },
+              {
+                "name": "chunk_context",
+                "value": "={{ $json.chunk_context }}"
+              },
+              {
+                "name": "doc_summary",
+                "value": "={{ $json.doc_summary }}"
+              },
+              {
+                "name": "ingested_at",
+                "value": "={{ $json.ingested_at }}"
+              }
+            ]
+          }
+        }
+      },
+      "id": "6029646e-6321-4a78-b274-60103edfd408",
+      "name": "Data Loader",
+      "type": "@n8n/n8n-nodes-langchain.documentDefaultDataLoader",
+      "typeVersion": 1,
+      "position": [
+        3680,
+        6672
+      ]
+    },
+    {
+      "parameters": {
+        "chunkSize": 50000,
+        "options": {}
+      },
+      "id": "77e89210-9107-49fc-ba44-8aee7893d97f",
+      "name": "Text Splitter (no-op)",
+      "type": "@n8n/n8n-nodes-langchain.textSplitterRecursiveCharacterTextSplitter",
+      "typeVersion": 1,
+      "position": [
+        3680,
+        6880
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"status\": \"success\", \"filename\": $('แบ่ง Chunk + Doc Metadata').first().json.original_filename, \"chunks_total\": $('แบ่ง Chunk + Doc Metadata').all().length, \"doc_type\": $('แบ่ง Chunk + Doc Metadata').first().json.doc_meta.doc_type, \"department\": $('แบ่ง Chunk + Doc Metadata').first().json.doc_meta.department, \"faculty\": $('แบ่ง Chunk + Doc Metadata').first().json.doc_meta.faculty, \"topic\": $('แบ่ง Chunk + Doc Metadata').first().json.doc_meta.topic, \"keywords\": $('แบ่ง Chunk + Doc Metadata').first().json.doc_meta.keywords } }}",
+        "options": {}
+      },
+      "id": "62657777-e986-46fb-bea3-b41ba2a7b92f",
+      "name": "ตอบกลับ Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        3280,
+        6640
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"status\": \"error\", \"message\": \"docling สกัดข้อความไม่ได้ หรือไฟล์ไม่มีเนื้อหา\", \"filename\": $('Normalize Text').item.json.original_filename, \"doc_status\": $('Normalize Text').item.json.doc_status } }}",
+        "options": {}
+      },
+      "id": "e3eea7f2-1449-49dc-b113-35673886c4c6",
+      "name": "ตอบกลับ Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2352,
+        7040
+      ]
+    },
+    {
+      "parameters": {
+        "content": "RAG simple \nสำหรับพื้นฐานเเบบสุดๆ",
+        "height": 80
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1264,
+        6480
+      ],
+      "id": "3cc50fb8-0ecf-49ce-82e6-91c3a1ccac88",
+      "name": "Sticky Note"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://10.20.41.229:5001/v1/convert/file",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "files",
+              "inputDataFieldName": "data0"
+            },
+            {
+              "name": "to_formats",
+              "value": "md"
+            },
+            {
+              "name": "image_export_mode",
+              "value": "placeholder"
+            },
+            {
+              "name": "do_ocr",
+              "value": "true"
+            },
+            {
+              "name": "force_ocr",
+              "value": "true"
+            },
+            {
+              "name": "force_full_page_ocr",
+              "value": "true"
+            },
+            {
+              "name": "ocr_engine",
+              "value": "easyocr"
+            },
+            {
+              "name": "ocr_lang",
+              "value": "[\"th\",\"en\"]"
+            },
+            {
+              "name": "pipeline",
+              "value": "standard"
+            },
+            {
+              "name": "table_mode",
+              "value": "accurate"
+            },
+            {
+              "name": "abort_on_error",
+              "value": "false"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 900000
+        }
+      },
+      "id": "5e0b93c0-a27b-4088-888d-c07c15963d80",
+      "name": "Docling (สกัดข้อความ)1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        1744,
+        6608
+      ]
+    }
+  ],
+  "connections": {
+    "รวมผลทุก chunk": {
+      "main": [
+        [
+          {
+            "node": "ตอบกลับ Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook (รับไฟล์)": {
+      "main": [
+        [
+          {
+            "node": "Sanitize Filename",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sanitize Filename": {
+      "main": [
+        [
+          {
+            "node": "Docling (สกัดข้อความ)1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Docling (สกัดข้อความ)": {
+      "main": [
+        []
+      ]
+    },
+    "Normalize Text": {
+      "main": [
+        [
+          {
+            "node": "มีข้อความไหม?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "มีข้อความไหม?": {
+      "main": [
+        [
+          {
+            "node": "AI: Document Metadata",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "ตอบกลับ Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI: Document Metadata": {
+      "main": [
+        [
+          {
+            "node": "แบ่ง Chunk + Doc Metadata",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ollama Chat (Doc Metadata)": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI: Document Metadata",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "แบ่ง Chunk + Doc Metadata": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Chunks1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Chunks1": {
+      "main": [
+        [
+          {
+            "node": "รวมผลทุก chunk",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "AI: Contextual Summary (ต่อ chunk)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI: Contextual Summary (ต่อ chunk)": {
+      "main": [
+        [
+          {
+            "node": "รวม chunk + context + metadata",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ollama Chat (Context)": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI: Contextual Summary (ต่อ chunk)",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "รวม chunk + context + metadata": {
+      "main": [
+        [
+          {
+            "node": "Qdrant Insert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Qdrant Insert": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Chunks1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embeddings bge-m2": {
+      "ai_embedding": [
+        [
+          {
+            "node": "Qdrant Insert",
+            "type": "ai_embedding",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Data Loader": {
+      "ai_document": [
+        [
+          {
+            "node": "Qdrant Insert",
+            "type": "ai_document",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Text Splitter (no-op)": {
+      "ai_textSplitter": [
+        [
+          {
+            "node": "Data Loader",
+            "type": "ai_textSplitter",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Docling (สกัดข้อความ)1": {
+      "main": [
+        [
+          {
+            "node": "Normalize Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "14f2457f60c6b34d479a2539d03da36302a91e395510782275f50834178ffb3d"
+  }
+}

@@ -1,0 +1,451 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "ระบบออกเกียรติบัตรอัตโนมัติ",
+        "formDescription": "วาง URL ของ Google Sheet และ URL ของ Google Slides Template",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "sheetUrl",
+              "placeholder": "https://docs.google.com/spreadsheets/d/.../edit",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "slideUrl",
+              "placeholder": "https://docs.google.com/presentation/d/.../edit",
+              "requiredField": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "8579b1fe-b381-4d9d-b006-27d19c0964bc",
+      "name": "Form Input",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        -624,
+        192
+      ],
+      "webhookId": "976ca213-edea-4216-be3a-f7ad144d0c42"
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $json.sheetUrl }}",
+          "mode": "url"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "={{ $json.sheetUrl }}",
+          "mode": "url"
+        },
+        "options": {}
+      },
+      "id": "58a3f78d-7e83-45aa-beda-8437851f3b0f",
+      "name": "Read Google Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        -400,
+        192
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "0J8pRjf7YveSOIQW",
+          "name": "Google Sheets account 19"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows = $input.all().map(i => i.json);\nconst formInput = $('Form Input').first().json;\nif (rows.length === 0) throw new Error('ไม่พบข้อมูลใน Google Sheet');\nconst slideUrl = formInput.slideUrl || '';\nconst m = slideUrl.match(/\\/d\\/([a-zA-Z0-9_-]+)/);\nconst templateSlideId = m ? m[1] : '';\nif (!templateSlideId) throw new Error('ดึง Slide ID ไม่ได้');\nreturn [{ json: { sheetData: JSON.stringify(rows, null, 2), columns: Object.keys(rows[0]), templateSlideId } }];"
+      },
+      "id": "48925f0c-596f-4d38-868a-8779796de7a4",
+      "name": "Aggregate Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -176,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://slides.googleapis.com/v1/presentations/{{ $json.templateSlideId }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {}
+      },
+      "id": "87e866bb-a54b-42fa-825f-a0596c354148",
+      "name": "Read Slide Text1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        48,
+        192
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "nGDaonRxefuNqKGs",
+          "name": "Google Drive account 3 sam"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const slideJson = $input.item.json;\nconst agg = $('Aggregate Data').first().json;\nconst allText = [];\nfunction walk(obj) {\n  if (!obj || typeof obj !== 'object') return;\n  if (typeof obj.content === 'string') allText.push(obj.content);\n  for (const v of Object.values(obj)) {\n    if (Array.isArray(v)) v.forEach(walk);\n    else if (v && typeof v === 'object') walk(v);\n  }\n}\nwalk(slideJson);\nconst found = allText.join(' ').match(/\\{\\{[^}]+\\}\\}/g) || [];\nconst placeholders = [...new Set(found)];\nif (placeholders.length === 0) throw new Error('ไม่พบ {{placeholder}} ใน Slide');\nreturn [{ json: { sheetData: agg.sheetData, columns: agg.columns, templateSlideId: agg.templateSlideId, placeholders, placeholdersStr: placeholders.join(', ') } }];"
+      },
+      "id": "ef2b3057-108a-4332-88c3-6c277bc1dceb",
+      "name": "Extract Placeholders1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        272,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $input.first().json;\nconst body = {\n  model: 'llama3',\n  messages: [\n    { role: 'system', content: 'Output ONLY raw JSON. No other text.' },\n    { role: 'user',   content: 'จากข้อมูลนี้ ชื่อกิจกรรม/การอบรมคืออะไร?\\n\\n' + d.sheetData.substring(0, 600) + '\\n\\nตอบแค่: {\"activityTitle\": \"ชื่อกิจกรรม\"}' }\n  ],\n  format: 'json',\n  stream: false,\n  options: { temperature: 0 }\n};\nreturn [{ json: { ...d, ollamaBody: JSON.stringify(body) } }];"
+      },
+      "id": "7e2c6f99-d7d5-4faf-a525-3e0c36e24e00",
+      "name": "Build Ollama Body1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        496,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://10.20.41.229:11434/v1/chat/completions",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.ollamaBody }}",
+        "options": {}
+      },
+      "id": "5293eb00-7d4b-4d17-b9bc-e547a76eb4b9",
+      "name": "Ollama AI1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ดึง activityTitle จาก AI\nconst raw = $json;\nlet aiText = '';\nif (raw.choices?.[0]) aiText = raw.choices[0].message?.content || '';\nelse if (raw.message)  aiText = raw.message?.content || '';\n\nlet activityTitle = 'กิจกรรม';\ntry {\n  let t = aiText.replace(/```json\\s*/g,'').replace(/```\\s*/g,'').trim();\n  const idxs = [t.indexOf('{'), t.indexOf('[')].filter(i => i !== -1);\n  if (idxs.length) {\n    let j = JSON.parse(t.substring(Math.min(...idxs)).replace(/,\\s*([\\}\\]])/g,'$1'));\n    if (Array.isArray(j)) j = j[0];\n    activityTitle = j?.activityTitle || 'กิจกรรม';\n  }\n} catch(e) {}\n\nconst agg = $('Extract Placeholders1').first().json;\nconst rows = JSON.parse(agg.sheetData);\nconst columns = agg.columns;\nconst placeholders = agg.placeholders || [];\n\nconst findCol = (...kws) => columns.find(c => kws.some(k => c.toLowerCase().includes(k.toLowerCase())));\nconst emailCol  = findCol('e-mail','email','อีเมล','mail');\nconst prefixCol = findCol('คำนำหน้า');\nconst nameCol   = columns.find(c => (c.includes('ชื่อ') || c.includes('สกุล')) && c !== prefixCol);\nconst scoreCols = columns.filter(c => /ด้านที่/.test(c));\n\nif (!emailCol) throw new Error('ไม่พบคอลัมน์ email');\n\nfunction calcScore(row) {\n  const vals = scoreCols.map(c => parseFloat(row[c])).filter(v => !isNaN(v));\n  if (!vals.length) return 100;\n  return Math.round(vals.reduce((a,b)=>a+b,0) / vals.length / 4 * 100);\n}\n\n// ✅ helper: อ่านค่าจาก row แล้ว trim ให้เลย ตัด space ที่หลงเหลือทั้งหน้า-หลัง\nconst getClean = (row, col) => col ? String(row[col] || '').trim() : '';\n\nfunction mapValue(ph, row, scorePercent) {\n  const k = ph.replace(/[{}\\s]/g,'').toLowerCase();\n  if (k === 'คำนำหน้า') return getClean(row, prefixCol);\n  if (k === 'ชื่อ-นามสกุล' || k === 'ชื่อนามสกุล' || k === 'ชื่อสกุล') return getClean(row, nameCol);\n  if (k.includes('ชื่อ') && k.includes('สกุล')) return getClean(row, nameCol);\n  if (k.includes('ชื่อ') && !k.includes('สกุล') && !k.includes('กิจกรรม')) {\n    const pf = getClean(row, prefixCol);\n    const nm = getClean(row, nameCol);\n    return (pf + ' ' + nm).replace(/\\s+/g, ' ').trim();\n  }\n  if (k.includes('คะแนน') || k.includes('score') || k.includes('percent')) return scorePercent + '%';\n  const exact = columns.find(c => c.replace(/[\\s-]/g,'').toLowerCase() === k);\n  if (exact) return String(row[exact] || '').trim();\n  return '';\n}\n\nconst thaiDate = () => {\n  const d = new Date();\n  const m = ['มกราคม','กุมภาพันธ์','มีนาคม','เมษายน','พฤษภาคม','มิถุนายน','กรกฎาคม','สิงหาคม','กันยายน','ตุลาคม','พฤศจิกายน','ธันวาคม'];\n  return `${d.getDate()} ${m[d.getMonth()]} ${d.getFullYear()+543}`;\n};\n\nconst genCertId = () => {\n  const d = new Date();\n  const ymd = `${d.getFullYear()}${String(d.getMonth()+1).padStart(2,'0')}${String(d.getDate()).padStart(2,'0')}`;\n  return 'CERT-' + ymd + '-' + Math.random().toString(36).substring(2,8).toUpperCase();\n};\n\nconst SYS_KEYS = ['date','วันที่ออก','วันที่','เลขที่','certificate id','cert id'];\nconst issueDate = thaiDate();\n\nconst validRows = rows.filter(r => r[emailCol] && String(r[emailCol]).includes('@'));\nif (!validRows.length) throw new Error('ไม่พบแถวที่มี email valid');\n\nreturn validRows.map(row => {\n  const certId       = genCertId();\n  const scorePercent = calcScore(row);\n  const email        = String(row[emailCol]).trim();\n  // ✅ trim prefix และ name แล้ว normalize ช่องว่างซ้ำให้เหลือช่องเดียว\n  const pf = getClean(row, prefixCol);\n  const nm = getClean(row, nameCol);\n  const fullName = (pf + ' ' + nm).replace(/\\s+/g, ' ').trim();\n\n  const aiRepl = placeholders\n    .filter(ph => !SYS_KEYS.some(s => ph.replace(/[{}]/g,'').toLowerCase().includes(s)))\n    .map(ph => ({ placeholder: ph, value: mapValue(ph, row, scorePercent) }));\n  const sysRepl = [\n    { placeholder: '{{date}}',          value: issueDate },\n    { placeholder: '{{วันที่ออก}}',      value: issueDate },\n    { placeholder: '{{เลขที่}}',         value: certId },\n    { placeholder: '{{certificate id}}', value: certId }\n  ];\n  return { json: { email, fullName, activityTitle, certId, issueDate, scorePercent, slideReplacements: [...aiRepl, ...sysRepl], templateSlideId: agg.templateSlideId } };\n});"
+      },
+      "id": "db883fa5-dba6-4622-b2d4-549ca14ac828",
+      "name": "Parse AI & Split2",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        944,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://www.googleapis.com/drive/v3/files/{{ $json.templateSlideId }}/copy",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\"name\": \"เกียรติบัตร - {{ $json.fullName }}\"}",
+        "options": {}
+      },
+      "id": "3ec5648b-0c6d-4342-b589-f0279e6d2beb",
+      "name": "Copy Template",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1168,
+        192
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "nGDaonRxefuNqKGs",
+          "name": "Google Drive account 3 sam"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const m = $('Parse AI & Split2').item.json;\nconst fileId = $json.id;\nconst requestBody = {\n  requests: (m.slideReplacements || []).map(({ placeholder, value }) => ({\n    replaceAllText: { containsText: { text: placeholder, matchCase: true }, replaceText: String(value || '') }\n  }))\n};\nreturn { json: { ...m, fileId, requestBodyJson: JSON.stringify(requestBody) } };"
+      },
+      "id": "c33aa32a-c3a6-4598-9ed0-a5f6995450c2",
+      "name": "Build Dynamic Slides Body1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1392,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://slides.googleapis.com/v1/presentations/{{ $json.fileId }}:batchUpdate",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.requestBodyJson }}",
+        "options": {}
+      },
+      "id": "d7bc3e21-e6c5-4dd0-b5ff-47b36db49aa7",
+      "name": "Replace Placeholders",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1616,
+        192
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "nGDaonRxefuNqKGs",
+          "name": "Google Drive account 3 sam"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "=https://www.googleapis.com/drive/v3/files/{{ $('Build Dynamic Slides Body1').item.json.fileId }}/export?mimeType=application/pdf",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          }
+        }
+      },
+      "id": "9b9e3c8e-5aef-4e4f-b5ac-1b713c918f99",
+      "name": "Export as PDF",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1840,
+        192
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "nGDaonRxefuNqKGs",
+          "name": "Google Drive account 3 sam"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $('Parse AI & Split2').item.json.email }}",
+        "subject": "=เกียรติบัตร - {{ $('Parse AI & Split2').item.json.fullName }}",
+        "message": "=<p>เรียน {{ $('Parse AI & Split2').item.json.fullName }}</p>\n<p>ขอแสดงความยินดี ท่านได้ผ่านการอบรม <strong>{{ $('Parse AI & Split2').item.json.activityTitle }}</strong></p>\n<p>เลขที่เกียรติบัตร: <strong>{{ $('Parse AI & Split2').item.json.certId }}</strong></p>\n<p>เกียรติบัตรแนบมาในอีเมลฉบับนี้ครับ/ค่ะ</p>",
+        "options": {
+          "attachmentsUi": {
+            "attachmentsBinary": [
+              {}
+            ]
+          }
+        }
+      },
+      "id": "8ef60e17-60ae-47ec-9863-c19178cd5d91",
+      "name": "Send Gmail",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        2064,
+        192
+      ],
+      "webhookId": "gmail-cert-send",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "rLbshoJQZv41q2dr",
+          "name": "Gmail account 8"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "DELETE",
+        "url": "=https://www.googleapis.com/drive/v3/files/{{ $('Build Dynamic Slides Body1').item.json.fileId }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {}
+      },
+      "id": "5d7f656a-b6f8-4c65-a757-eaf6e8a057d6",
+      "name": "Delete Temp Copy",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2288,
+        192
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "nGDaonRxefuNqKGs",
+          "name": "Google Drive account 3 sam"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Form Input": {
+      "main": [
+        [
+          {
+            "node": "Read Google Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Google Sheet": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate Data": {
+      "main": [
+        [
+          {
+            "node": "Read Slide Text1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Slide Text1": {
+      "main": [
+        [
+          {
+            "node": "Extract Placeholders1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Placeholders1": {
+      "main": [
+        [
+          {
+            "node": "Build Ollama Body1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Ollama Body1": {
+      "main": [
+        [
+          {
+            "node": "Ollama AI1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ollama AI1": {
+      "main": [
+        [
+          {
+            "node": "Parse AI & Split2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse AI & Split2": {
+      "main": [
+        [
+          {
+            "node": "Copy Template",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Copy Template": {
+      "main": [
+        [
+          {
+            "node": "Build Dynamic Slides Body1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Dynamic Slides Body1": {
+      "main": [
+        [
+          {
+            "node": "Replace Placeholders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Replace Placeholders": {
+      "main": [
+        [
+          {
+            "node": "Export as PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Export as PDF": {
+      "main": [
+        [
+          {
+            "node": "Send Gmail",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Gmail": {
+      "main": [
+        [
+          {
+            "node": "Delete Temp Copy",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "f1106d2b0732fa40eeb3c33b1cb48db7451855fdb3b5328c9d18a8dbecb7f301"
+  }
+}

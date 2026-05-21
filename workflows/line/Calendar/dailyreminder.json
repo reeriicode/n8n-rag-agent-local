@@ -1,0 +1,84 @@
+{
+  "name": "LINE Daily Calendar Reminder",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "cronExpression", "expression": "0 8 * * *" }]
+        }
+      },
+      "id": "r1",
+      "name": "Daily 08:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [-1000, 400]
+    },
+    {
+      "parameters": {
+        "operation": "getAll",
+        "calendar": { "__rl": true, "value": "primary", "mode": "list" },
+        "returnAll": true,
+        "options": {
+          "timeMin": "={{ $now.setZone('Asia/Bangkok').startOf('day').toISO() }}",
+          "timeMax": "={{ $now.setZone('Asia/Bangkok').endOf('day').toISO() }}",
+          "singleEvents": true,
+          "orderBy": "startTime",
+          "q": "[LINE:"
+        }
+      },
+      "id": "r2",
+      "name": "Get Today Events",
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 1.3,
+      "position": [-780, 400],
+      "credentials": {
+        "googleCalendarOAuth2Api": {
+          "id": "REPLACE_GCAL_CRED_ID",
+          "name": "Google Calendar account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const events = $input.all().map(i => i.json);\nif (!events.length) return [];\n\nconst byUser = {};\nfor (const e of events) {\n  const m = String(e.description || '').match(/\\[LINE:([^\\]]+)\\]/);\n  if (!m) continue;\n  const userId = m[1];\n  if (!byUser[userId]) byUser[userId] = [];\n  byUser[userId].push(e);\n}\n\nconst fmtTime = (iso) => {\n  if (!iso) return 'ทั้งวัน';\n  try {\n    const d = new Date(iso);\n    return d.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Bangkok' });\n  } catch(e) { return ''; }\n};\n\nconst today = new Date().toLocaleDateString('th-TH', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Bangkok' });\n\nreturn Object.entries(byUser).map(([userId, evs]) => {\n  const lines = evs.map((e, i) => {\n    const t = fmtTime(e.start?.dateTime || e.start?.date);\n    return `${i+1}. ${t} — ${e.summary || '(ไม่มีหัวข้อ)'}`;\n  });\n  const text = `🔔 แจ้งเตือนกิจกรรมวันนี้ (${today})\\n\\n${lines.join('\\n')}\\n\\nขอให้เป็นวันที่ดีนะคะ 😊`;\n  return { json: { userId, replyText: text } };\n});"
+      },
+      "id": "r3",
+      "name": "Group by User",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-560, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.line.me/v2/bot/message/push",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [{ "name": "Content-Type", "value": "application/json" }]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"to\": \"{{ $json.userId }}\",\n  \"messages\": [{ \"type\": \"text\", \"text\": {{ JSON.stringify($json.replyText) }} }]\n}",
+        "options": {}
+      },
+      "id": "r4",
+      "name": "LINE Push",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-340, 400],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_LINE_AUTH_ID",
+          "name": "LINE Channel Token"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Daily 08:00": { "main": [[{ "node": "Get Today Events", "type": "main", "index": 0 }]] },
+    "Get Today Events": { "main": [[{ "node": "Group by User", "type": "main", "index": 0 }]] },
+    "Group by User": { "main": [[{ "node": "LINE Push", "type": "main", "index": 0 }]] }
+  }
+}
